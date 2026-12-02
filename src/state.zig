@@ -56,6 +56,46 @@ pub const ServersUi = struct {
     removing: ?[]const u8 = null,
     selected: usize = 0,
     menu: ?ServerMenu = null,
+    /// The servers whose Connect button is waiting for the sign-in thread to
+    /// answer. Each is an owned copy, removed when the answer arrives.
+    signing_in: std.ArrayListUnmanaged([]u8) = .empty,
+
+    /// Whether a server's Connect click is still being worked on.
+    pub fn signingIn(s: *const ServersUi, id: []const u8) bool {
+        for (s.signing_in.items) |pending| {
+            if (std.mem.eql(u8, pending, id)) return true;
+        }
+        return false;
+    }
+
+    /// Remembers a Connect click until the sign-in thread answers. False when
+    /// it is already waiting, or when there is no memory for the copy.
+    pub fn beginSigningIn(s: *ServersUi, a: std.mem.Allocator, id: []const u8) bool {
+        if (s.signingIn(id)) return false;
+        const copy = a.dupe(u8, id) catch return false;
+        s.signing_in.append(a, copy) catch {
+            a.free(copy);
+            return false;
+        };
+        return true;
+    }
+
+    /// Lets the button say Connect again, now that the click has an answer.
+    pub fn endSigningIn(s: *ServersUi, a: std.mem.Allocator, id: []const u8) void {
+        for (s.signing_in.items, 0..) |pending, i| {
+            if (std.mem.eql(u8, pending, id)) {
+                a.free(pending);
+                _ = s.signing_in.swapRemove(i);
+                return;
+            }
+        }
+    }
+
+    pub fn freeSigningIn(s: *ServersUi, a: std.mem.Allocator) void {
+        for (s.signing_in.items) |pending| a.free(pending);
+        s.signing_in.deinit(a);
+        s.signing_in = .empty;
+    }
 };
 
 pub const MarketUi = struct {
@@ -212,6 +252,7 @@ pub const App = struct {
     }
 
     pub fn deinit(s: *Self) void {
+        s.servers.freeSigningIn(s.gpa);
         s.freeMarket();
         s.freeCall();
         if (s.inbound_token) |token| s.gpa.free(token);

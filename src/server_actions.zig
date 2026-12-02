@@ -142,13 +142,21 @@ pub fn reconnect(s: *App, id: []const u8) void {
 /// that never answers must not freeze the window while it is probed.
 pub fn signIn(s: *App, id: []const u8) void {
     if (s.window == null) return;
-    const owned = s.gpa.dupe(u8, id) catch return;
+    // The button says Connecting from the click until the worker hands back
+    // the address to open (or the reason it could not).
+    if (!s.servers.beginSigningIn(s.gpa, id)) return;
+    const owned = s.gpa.dupe(u8, id) catch {
+        s.servers.endSigningIn(s.gpa, id);
+        return;
+    };
     const thread = std.Thread.spawn(.{}, signInWorker, .{ s, owned }) catch {
         s.gpa.free(owned);
+        s.servers.endSigningIn(s.gpa, id);
         s.notify("the sign-in could not be started", true);
         return;
     };
     thread.detach();
+    s.redisplay();
 }
 
 /// What the sign-in thread hands back to the window: the address to open,
@@ -192,6 +200,7 @@ fn signInWorker(s: *App, id: []u8) void {
 fn finishSignIn(box: SignInBox) void {
     if (@import("builtin").os.tag == .macos) {
         const heap = box.s.gpa.create(SignInBox) catch {
+            box.s.servers.endSigningIn(box.s.gpa, box.id);
             box.s.gpa.free(box.id);
             if (box.url) |u| box.s.gpa.free(u);
             return;
@@ -212,6 +221,7 @@ fn deliverSignIn(ctx: ?*anyopaque) callconv(.c) void {
 
 fn deliverSignInBody(box: SignInBox) void {
     const s = box.s;
+    s.servers.endSigningIn(s.gpa, box.id);
     s.gpa.free(box.id);
     if (box.url) |u| {
         defer s.gpa.free(u);

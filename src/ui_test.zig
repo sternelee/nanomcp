@@ -498,6 +498,38 @@ test "an oauth server is offered connect" {
     try std.testing.expect(findSwitch(&t) != null);
 }
 
+test "a connect click is remembered once until the sign-in answers" {
+    var servers: state.ServersUi = .{};
+    defer servers.freeSigningIn(std.testing.allocator);
+
+    try std.testing.expect(!servers.signingIn("s1"));
+    try std.testing.expect(servers.beginSigningIn(std.testing.allocator, "s1"));
+    try std.testing.expect(servers.signingIn("s1"));
+    // A second click while the first is still waiting does nothing.
+    try std.testing.expect(!servers.beginSigningIn(std.testing.allocator, "s1"));
+
+    servers.endSigningIn(std.testing.allocator, "s1");
+    try std.testing.expect(!servers.signingIn("s1"));
+}
+
+test "a server waiting on its connect click shows Connecting" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const f = try Fixture.init(a, &.{oauthServer()});
+    defer f.deinit();
+    try std.testing.expect(f.app.servers.beginSigningIn(a, "s1"));
+    defer f.app.servers.freeSigningIn(a);
+    var t: ui.Tester = undefined;
+    try openWindow(&t, f, a);
+    defer t.deinit();
+
+    try std.testing.expect(t.hasText("Connecting"));
+    try std.testing.expect(!t.hasText("Connect"));
+    try std.testing.expect(!t.hasText("Disconnect"));
+}
+
 test "the window leaves a title bar strip for the traffic lights" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);

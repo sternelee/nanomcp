@@ -82,6 +82,10 @@ fn connectButton(c: *ui.Context, s: *App, v: gateway_views.ServerView) void {
     // is switched on.
     if (v.signed_in) {
         if (ui.button(c, "Disconnect", .{ .variant = .secondary, .size = 12 }).clicked) actions.signOut(s, v.config.id);
+    } else if (s.servers.signingIn(v.config.id)) {
+        // The click starts a probe that may take a while; say so rather than
+        // looking as if nothing happened, and take no second click meanwhile.
+        _ = ui.button(c, "Connecting", .{ .variant = .primary, .size = 12, .disabled = true });
     } else {
         if (ui.button(c, "Connect", .{ .variant = .primary, .size = 12 }).clicked) actions.signIn(s, v.config.id);
     }

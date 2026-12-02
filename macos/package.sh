@@ -20,10 +20,7 @@ out=zig-out/package
 bundle="$out/$app.app"
 dmg="$out/$app-macos-$arch.dmg"
 
-# In a checkout of nanoui, build against the sources beside this app.
-fork=""
-if [ -f ../../src/nanoui.zig ]; then fork="--fork=../.."; fi
-zig build -Doptimize=ReleaseFast $fork ${ZIG_FLAGS:-}
+zig build -Doptimize=ReleaseFast ${ZIG_FLAGS:-}
 rm -rf "$out"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "zig-out/bin/$app" "$bundle/Contents/MacOS/$app"

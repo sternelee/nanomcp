@@ -34,17 +34,16 @@
 
 ```sh
 cd nanomcp
-zig build run --fork=../..     # build against the nanoui in this repository
+zig build run
 ```
 
-`--fork=../..` is Zig's own flag: it uses the nanoui sources beside this app
-instead of the pinned release in `build.zig.zon`. Inside a checkout of this
-repository that is what you want; without it, the pinned release is used.
+The nanoui release pinned in `build.zig.zon` is fetched and built; no local
+checkout is needed.
 
 ```sh
-zig build --fork=../..                                   # macOS
-zig build -Dtarget=aarch64-linux-gnu --prefix zig-out/linux --fork=../..   # Linux
-zig build -Dtarget=x86_64-windows-gnu --fork=../..       # Windows
+zig build                                                   # macOS
+zig build -Dtarget=aarch64-linux-gnu --prefix zig-out/linux # Linux
+zig build -Dtarget=x86_64-windows-gnu                       # Windows
 ```
 
 ## Tests
@@ -54,7 +53,7 @@ Tests live beside the code they describe: a
 drive it with `ui.Tester` offscreen.
 
 ```sh
-zig build test --fork=../..          # every test, the UI included
+zig build test                       # every test, the UI included
 zig test src/config.zig              # one module, without the toolkit
 ```
 

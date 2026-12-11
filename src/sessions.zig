@@ -91,6 +91,17 @@ pub const Registry = struct {
         return named;
     }
 
+    /// The name a session gave in `initialize`, copied into `a`; empty when
+    /// it gave none, or when the gateway never opened that session. The copy
+    /// is what keeps it safe to read while another thread introduces the
+    /// same session again.
+    pub fn clientOf(s: *Self, a: std.mem.Allocator, id: []const u8) ![]const u8 {
+        s.mu.lockUncancelable(s.io);
+        defer s.mu.unlock(s.io);
+        const e = s.map.get(id) orelse return a.dupe(u8, "");
+        return a.dupe(u8, e.client);
+    }
+
     /// Counts a tool call from a session.
     pub fn called(s: *Self, id: []const u8, now: i64) void {
         s.mu.lockUncancelable(s.io);

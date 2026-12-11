@@ -1,5 +1,6 @@
 //! nanomcp's window: a sidebar of pages with a figure beside each, and the
-//! page: servers, the market, the routes, the tools, and settings.
+//! page: servers, the market, the routes, the tools, client access, and
+//! settings.
 const std = @import("std");
 const builtin = @import("builtin");
 const nanoui = @import("nanoui");
@@ -11,6 +12,7 @@ const servers = @import("page_servers.zig");
 const market = @import("page_market.zig");
 const routes = @import("page_routes.zig");
 const tools = @import("page_tools.zig");
+const client_access = @import("page_access.zig");
 const settings = @import("page_settings.zig");
 const menubar = @import("menubar.zig");
 const toast = @import("toast.zig");
@@ -56,6 +58,7 @@ pub fn view(s: *App, c: *ui.Context) void {
             .market => market.page(c, s, k),
             .routes => routes.page(c, s, k),
             .tools => tools.page(c, s, k),
+            .access => client_access.page(c, s, k),
             .settings => settings.page(c, s, k),
         }
     }
@@ -105,6 +108,7 @@ fn sidebar(c: *ui.Context, s: *App, k: theme.Colors) void {
     item(c, s, "globe", "Market", .market, k, folded);
     item(c, s, "list.bullet", "Routes", .routes, k, folded);
     item(c, s, "checklist", "Tools", .tools, k, folded);
+    item(c, s, "shield", "Client access", .access, k, folded);
     item(c, s, "slider.horizontal.3", "Settings", .settings, k, folded);
 
     ui.spacer(c);

@@ -2,6 +2,7 @@
 //! serves on, and how callers prove who they are. Every string lives in the
 //! arena `load` is given.
 const std = @import("std");
+const access = @import("access.zig");
 
 /// Where the gateway serves when the user has not chosen another.
 pub const default_port: i32 = 7331;
@@ -266,6 +267,8 @@ pub const Config = struct {
     servers: []const ServerConfig = &.{},
     /// How callers of the gateway prove who they are.
     inbound: InboundMode = .off,
+    /// Which servers each client may not use, by the name it connects with.
+    client_rules: []const access.Rule = &.{},
     /// Remembers the window sidebar's folded state.
     sidebar_collapsed: bool = false,
 
@@ -348,6 +351,19 @@ pub const Config = struct {
         try jw.write(c.servers);
         try jw.objectField("inbound");
         try jw.write(c.inbound);
+        if (c.client_rules.len > 0) {
+            try jw.objectField("clientRules");
+            try jw.beginArray();
+            for (c.client_rules) |rule| {
+                try jw.beginObject();
+                try jw.objectField("client");
+                try jw.write(rule.client);
+                try jw.objectField("denied");
+                try jw.write(rule.denied);
+                try jw.endObject();
+            }
+            try jw.endArray();
+        }
         if (c.sidebar_collapsed) {
             try jw.objectField("sidebarCollapsed");
             try jw.write(true);
@@ -416,6 +432,7 @@ const Wire = struct {
     port: i32 = default_port,
     servers: []const ServerConfig = &.{},
     inbound: InboundMode = .off,
+    clientRules: []const access.Rule = &.{},
     sidebarCollapsed: bool = false,
 };
 
@@ -434,6 +451,7 @@ pub fn load(a: std.mem.Allocator, io: std.Io, dir: []const u8) !Config {
         .port = wire.port,
         .servers = wire.servers,
         .inbound = wire.inbound,
+        .client_rules = wire.clientRules,
         .sidebar_collapsed = wire.sidebarCollapsed,
     };
     if (cfg.port == 0) cfg.port = default_port;

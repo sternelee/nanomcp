@@ -13,6 +13,7 @@ const web = @import("http_client.zig");
 const gateway_mod = @import("gateway.zig");
 const gateway_views = @import("gateway_views.zig");
 const tools_mod = @import("tools.zig");
+const access = @import("access.zig");
 
 const core = @import("gateway_test.zig");
 const Fixture = core.Fixture;
@@ -262,4 +263,99 @@ test "the log buffer keeps the most recent lines a command wrote" {
     logs.add("five\r");
     logs.add("");
     try std.testing.expectEqualStrings("three\nfour\nfive", try logs.text(a));
+}
+
+/// The session the gateway hands a client that introduces itself.
+fn introduce(f: *Fixture, a: std.mem.Allocator, client: []const u8) ![]const u8 {
+    var params: json.J = .object(a);
+    params.put("protocolVersion", .str(a, rpc.latest_version));
+    var info: json.J = .object(a);
+    info.put("name", .str(a, client));
+    info.put("version", .str(a, "1.0.0"));
+    params.put("clientInfo", info);
+    const headers = [_]web.Header{.{ .name = "content-type", .value = "application/json" }};
+    const answer = try f.request(.POST, "/mcp", &headers, try rpc.request(a, .{ .number = 1 }, "initialize", params.v));
+    return (try answer.headerValue(a, "mcp-session-id")) orelse error.NoSession;
+}
+
+/// The headers a client with a session sends from then on.
+fn sessionHeaders(a: std.mem.Allocator, session: []const u8) ![]web.Header {
+    const headers = try a.alloc(web.Header, 1);
+    headers[0] = .{ .name = "mcp-session-id", .value = session };
+    return headers;
+}
+
+/// The tools one named client is offered.
+fn listedToolsFor(f: *Fixture, a: std.mem.Allocator, session: []const u8) ![]json.Value {
+    const asked = try f.request(.POST, "/mcp", try sessionHeaders(a, session), try rpc.request(a, .{ .number = 1 }, "tools/list", .null));
+    const answer = rpc.Message.parse(a, asked.body);
+    return json.getArray(answer.response.result, "tools").?.items;
+}
+
+/// A tool call from one named client.
+fn callToolFor(f: *Fixture, a: std.mem.Allocator, session: []const u8, name: []const u8) !rpc.Message.Response {
+    var params: json.J = .object(a);
+    params.put("name", .str(a, name));
+    params.put("arguments", json.J.from(a, .{ .object = .empty }));
+    const asked = try f.request(.POST, "/mcp", try sessionHeaders(a, session), try rpc.request(a, .{ .number = 2 }, "tools/call", params.v));
+    return rpc.Message.parse(a, asked.body).response;
+}
+
+test "a client that may not use a server is offered neither its tools nor its name" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const f = try Fixture.start(a, std.testing.io);
+    defer f.stop();
+
+    const servers = [_]config.ServerConfig{
+        try helperServer(a, "s1", "Filesystem", "filesystem"),
+        try helperServer(a, "s2", "Computer use", "computer_use"),
+    };
+    f.cfg.servers = &servers;
+    try f.g.sync();
+
+    // Two agents, each with a session of its own.
+    const codex = try introduce(f, a, "codex");
+    const cline = try introduce(f, a, "cline");
+
+    // Until a rule says otherwise, both are offered everything.
+    try std.testing.expect(hasTool(try listedToolsFor(f, a, codex), "computer_use__echo"));
+
+    const rules = [_]access.Rule{.{ .client = "Codex", .denied = &.{"s2"} }};
+    f.cfg.client_rules = &rules;
+
+    // The restricted client is offered the other server's tools only...
+    const codex_tools = try listedToolsFor(f, a, codex);
+    try std.testing.expectEqual(@as(usize, 2), codex_tools.len);
+    try std.testing.expect(hasTool(codex_tools, "filesystem__echo"));
+    try std.testing.expect(!hasTool(codex_tools, "computer_use__echo"));
+
+    // ...a name it remembered is refused, as a tool error the model can read,
+    // and never reaches the upstream...
+    const refused = try callToolFor(f, a, codex, "computer_use__echo");
+    try std.testing.expect(refused.err == null);
+    try std.testing.expect(json.getBool(refused.result, "isError").?);
+    try std.testing.expectEqualStrings("computer_use__echo is not available to this client", resultText(refused.result));
+
+    // ...and the gateway's own tool does not describe the server to it either.
+    const meta = try callToolFor(f, a, codex, tools_mod.meta_tool_name);
+    try std.testing.expect(!json.getBool(meta.result, "isError").?);
+    const described = json.parse(a, resultText(meta.result)) catch unreachable;
+    const listed = json.getArray(described, "servers").?;
+    try std.testing.expectEqual(@as(usize, 1), listed.items.len);
+    try std.testing.expectEqualStrings("Filesystem", json.getString(listed.items[0], "name").?);
+    try std.testing.expectEqual(@as(i64, 2), json.getInt(described, "tools").?);
+
+    // Another agent, and a caller that never gave a name, are untouched.
+    try std.testing.expect(hasTool(try listedToolsFor(f, a, cline), "computer_use__echo"));
+    try std.testing.expect(hasTool(try listedTools(f, a), "computer_use__echo"));
+
+    // A client whose session the gateway never opened is nobody, and so is
+    // not restricted by a rule that names somebody else.
+    const invented = [_]web.Header{.{ .name = "mcp-session-id", .value = "invented" }};
+    const asked = try f.request(.POST, "/mcp", &invented, try rpc.request(a, .{ .number = 3 }, "tools/list", .null));
+    const answer = rpc.Message.parse(a, asked.body);
+    try std.testing.expect(hasTool(json.getArray(answer.response.result, "tools").?.items, "computer_use__echo"));
 }

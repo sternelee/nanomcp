@@ -9,6 +9,7 @@ const server = @import("server.zig");
 const gateway_mod = @import("gateway.zig");
 const tools_mod = @import("tools.zig");
 const gateway_views = @import("gateway_views.zig");
+const access = @import("access.zig");
 
 /// The sessions the older SSE transport keeps, keyed by the identifier in the
 /// endpoint event.
@@ -260,7 +261,8 @@ pub fn handleMessage(g: *gateway_mod.Gateway, req: *server.Request) !void {
 
 /// Answers one JSON-RPC message, or null when it was a notification. Whoever
 /// is asking is recorded as a route: its identity when it introduces itself,
-/// and every tool call it makes.
+/// and every tool call it makes. The answer is shaped by who is asking: a
+/// client that may not use a server is offered neither its tools nor its name.
 fn answerMessage(g: *gateway_mod.Gateway, a: std.mem.Allocator, body: []const u8) !?[]u8 {
     return answerTracked(g, a, body, anonymous);
 }
@@ -285,7 +287,7 @@ fn answerTracked(g: *gateway_mod.Gateway, a: std.mem.Allocator, body: []const u8
     }
     return switch (message) {
         .notification => null,
-        .request => |request| try answerRequest(g, a, request),
+        .request => |request| try answerRequest(g, a, request, try g.routes.clientOf(a, track)),
         .response => null,
         .malformed => try rpc.failure(a, null, rpc.parse_error, "that is not a JSON-RPC message"),
     };
@@ -295,7 +297,7 @@ fn answerTracked(g: *gateway_mod.Gateway, a: std.mem.Allocator, body: []const u8
 /// yet and it is not an initialize: all such messages share one.
 const anonymous: []const u8 = "agent";
 
-fn answerRequest(g: *gateway_mod.Gateway, a: std.mem.Allocator, request: rpc.Message.Request) ![]u8 {
+fn answerRequest(g: *gateway_mod.Gateway, a: std.mem.Allocator, request: rpc.Message.Request, client: []const u8) ![]u8 {
     const id = request.id;
     if (std.mem.eql(u8, request.method, "initialize")) {
         return rpc.result(a, id, try initializeResult(a, g, request.params));
@@ -304,10 +306,10 @@ fn answerRequest(g: *gateway_mod.Gateway, a: std.mem.Allocator, request: rpc.Mes
         return rpc.result(a, id, .{ .object = .empty });
     }
     if (std.mem.eql(u8, request.method, "tools/list")) {
-        return rpc.result(a, id, try toolsList(a, g));
+        return rpc.result(a, id, try toolsList(a, g, client));
     }
     if (std.mem.eql(u8, request.method, "tools/call")) {
-        return callTool(g, a, id, request.params);
+        return callTool(g, a, id, request.params, client);
     }
     return rpc.failure(a, id, rpc.method_not_found, "no such method");
 }
@@ -332,10 +334,14 @@ fn initializeResult(a: std.mem.Allocator, g: *gateway_mod.Gateway, params: json.
     return result.v;
 }
 
-fn toolsList(a: std.mem.Allocator, g: *gateway_mod.Gateway) !json.Value {
+/// The tools a client is offered: everything the gateway aggregates, less
+/// the tools of the servers that client may not use.
+fn toolsList(a: std.mem.Allocator, g: *gateway_mod.Gateway, client: []const u8) !json.Value {
+    const denied = try g.deniedServers(a, client);
     const entries = try g.tools.list(a);
     var list: json.J = .array(a);
     for (entries) |entry| {
+        if (access.isDenied(denied, entry.server_id)) continue;
         var tool: json.J = .object(a);
         tool.put("name", .str(a, entry.name));
         tool.put("description", .str(a, entry.description));
@@ -350,18 +356,28 @@ fn toolsList(a: std.mem.Allocator, g: *gateway_mod.Gateway) !json.Value {
 /// Calls one tool. A tool that fails at its upstream is reported as a tool
 /// error, so the calling model sees the failure and can react, rather than as a
 /// protocol error.
-fn callTool(g: *gateway_mod.Gateway, a: std.mem.Allocator, id: rpc.Id, params: json.Value) ![]u8 {
+fn callTool(g: *gateway_mod.Gateway, a: std.mem.Allocator, id: rpc.Id, params: json.Value, client: []const u8) ![]u8 {
     const name = json.getString(params, "name") orelse "";
     const args = json.get(params, "arguments");
+    const denied = try g.deniedServers(a, client);
 
     // The gateway's own tool describes the servers, so it never reaches an
-    // upstream.
+    // upstream; it describes only the ones this client may use.
     if (std.mem.eql(u8, name, tools_mod.meta_tool_name)) {
-        const text = gateway_views.metaToolJSON(g, a) catch |err| return toolError(a, id, err, null);
+        const text = gateway_views.metaToolJSON(g, a, denied) catch |err| return toolError(a, id, err, null);
         var answer: json.J = .object(a);
         answer.put("content", try textResult(a, text));
         answer.put("isError", .boolean(a, false));
         return rpc.result(a, id, answer.v);
+    }
+
+    // A client that kept the name of a tool it is no longer offered, or that
+    // guessed one, is refused here rather than at the upstream.
+    if (try g.tools.findCopy(a, name)) |entry| {
+        defer entry.deinit(a);
+        if (access.isDenied(denied, entry.server_id)) {
+            return refusal(a, id, try std.fmt.allocPrint(a, "{s} is not available to this client", .{name}));
+        }
     }
 
     var detail: ?[]const u8 = null;
@@ -389,6 +405,11 @@ fn toolError(a: std.mem.Allocator, id: rpc.Id, err: anyerror, detail: ?[]const u
         // "the tool failed": it tells a timeout from a closed connection.
         else => detail orelse try std.fmt.allocPrint(a, "the tool failed ({s})", .{@errorName(err)}),
     };
+    return refusal(a, id, text);
+}
+
+/// A tool error in the gateway's own words: what it would not do, and why.
+fn refusal(a: std.mem.Allocator, id: rpc.Id, text: []const u8) ![]u8 {
     var result: json.J = .object(a);
     result.put("content", try textResult(a, text));
     result.put("isError", .boolean(a, true));
@@ -529,8 +550,8 @@ test "the tool list is empty until a server is connected, and the meta tool answ
     var missing: json.J = .object(a);
     missing.put("name", .str(a, "nobody__nothing"));
     const failed = (try answerMessage(&g, a, try rpc.request(a, .{ .number = 3 }, "tools/call", missing.v))).?;
-    const refusal = rpc.Message.parse(a, failed);
-    try std.testing.expect(json.getBool(refusal.response.result, "isError").?);
+    const answered = rpc.Message.parse(a, failed);
+    try std.testing.expect(json.getBool(answered.response.result, "isError").?);
 }
 
 test "a message queued for an open stream outlives the request that produced it" {

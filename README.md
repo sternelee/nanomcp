@@ -21,12 +21,16 @@
 - **Callers.** The gateway can be open, ask for a token of its own, or be an
   OAuth 2.1 authorization server itself, issuing tokens to the clients that
   call it, with a consent page and a token lifetime.
+- **Per-client access.** A switch per client and server: keep one agent off a
+  server (say, Codex off Computer use) and it is offered neither that server's
+  tools nor its name, and its calls to them are refused.
 - **The market.** Search a registry, read a package, install it into the
   configuration in one step.
 - **Pasting a configuration.** The `mcpServers` block other MCP clients
   write can be pasted in as it stands, in any of the shapes they use.
-- **Five pages and a menu bar.** Servers, the market, the routes (who is
-  connected and what they called), the tools, and settings; a bolt beside
+- **Six pages and a menu bar.** Servers, the market, the routes (who is
+  connected and what they called), the tools, client access, and settings; a
+  bolt beside
   the clock whose menu opens the window on either of the two pages a gateway
   is looked at through, and whose title counts the connected agents.
 
@@ -86,8 +90,9 @@ Both imply `--nanoui-hidden`, which also leaves the menu bar alone.
 request lifecycle), `mcp_endpoint.zig`, `transport_{stdio,sse,http}.zig`
 (the three faces), `upstream.zig` (a connected server), `oauth.zig` and
 `tokens.zig` (the authorization server and its tokens), `auth.zig`,
-`sessions.zig` (who is calling), `registry.zig` (the market), `config.zig`,
-`credentials.zig`, `import.zig`, `menubar.zig`, `page_*.zig` (the five
+`sessions.zig` (who is calling), `access.zig` (which servers each client
+may use), `registry.zig` (the market), `config.zig`,
+`credentials.zig`, `import.zig`, `menubar.zig`, `page_*.zig` (the six
 pages), `view.zig`, `state.zig`. `DESIGN.zh.md` is the full specification.
 
 ## Licence

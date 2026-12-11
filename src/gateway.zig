@@ -13,6 +13,7 @@ const auth = @import("auth.zig");
 const views = @import("gateway_views.zig");
 const server = @import("server.zig");
 const lifecycle = @import("gateway_serve.zig");
+const access = @import("access.zig");
 
 /// How one configured server is doing.
 pub const Status = enum {
@@ -304,6 +305,45 @@ pub const Gateway = struct {
         defer g.mu.unlock(g.io);
         try g.cfg.upsert(a, entry);
         _ = try g.cfg.ensureAliases(a);
+    }
+
+    /// The servers a client may not use, by id. The ids are borrowed from
+    /// the configuration, which lives as long as the app does.
+    pub fn deniedServers(g: *Gateway, a: std.mem.Allocator, client: []const u8) ![]const []const u8 {
+        g.mu.lockUncancelable(g.io);
+        defer g.mu.unlock(g.io);
+        return access.deniedServers(a, g.cfg.client_rules, client);
+    }
+
+    /// Denies or allows one server for a client, and reports whether the
+    /// rules changed. The lock is what makes the edit safe against a request
+    /// handler reading them on its own thread.
+    pub fn setClientDenied(g: *Gateway, a: std.mem.Allocator, client: []const u8, server_id: []const u8, deny: bool) !bool {
+        g.mu.lockUncancelable(g.io);
+        defer g.mu.unlock(g.io);
+        const update = try access.setDenied(a, g.cfg.client_rules, client, server_id, deny);
+        g.cfg.client_rules = update.rules;
+        return update.changed;
+    }
+
+    /// Names a client the rules do not know yet, so its switches show before
+    /// it has connected, and reports whether the rules changed.
+    pub fn addClientRule(g: *Gateway, a: std.mem.Allocator, client: []const u8) !bool {
+        g.mu.lockUncancelable(g.io);
+        defer g.mu.unlock(g.io);
+        const update = try access.addClient(a, g.cfg.client_rules, client);
+        g.cfg.client_rules = update.rules;
+        return update.changed;
+    }
+
+    /// Drops every rule that names a client, so it is no longer restricted,
+    /// and reports whether the rules changed.
+    pub fn forgetClientRule(g: *Gateway, a: std.mem.Allocator, client: []const u8) !bool {
+        g.mu.lockUncancelable(g.io);
+        defer g.mu.unlock(g.io);
+        const update = try access.forgetClient(a, g.cfg.client_rules, client);
+        g.cfg.client_rules = update.rules;
+        return update.changed;
     }
 
     /// Deletes a server from the configuration.

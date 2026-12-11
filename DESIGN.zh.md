@@ -1,7 +1,7 @@
 # nanomcp 设计说明
 
 一个带窗口的 MCP 网关：把多个 MCP 服务器聚合到一个端点、一份工具列表、一份调用记录；
-五页界面，三种上游 transport，上游 OAuth，自建 OAuth 授权服务器，Market registry 搜索、
+六页界面，三种上游 transport，上游 OAuth，自建 OAuth 授权服务器，Market registry 搜索、
 配置导入与菜单栏。
 
 - 平台：macOS、Linux、Windows；Zig 0.17；nanoui 0.14.13；零依赖；MIT。
@@ -61,7 +61,7 @@ SSE/HTTP 的 `url`/`headers`（非密）/`oauth`，以及静态凭据的 `tokenH
 
 ### Config
 
-字段：`port`、`servers`、`inbound`、`sidebarCollapsed`；默认 `{port: 7331, inbound: off}`；
+字段：`port`、`servers`、`inbound`、`clientRules`、`sidebarCollapsed`；默认 `{port: 7331, inbound: off}`；
 `Server(id)`、`Upsert`、`Remove`。
 
 `EnsureAliases()`：alias 为空时由 name 生成——转小写，保留字母数字，`-_空格.` 转 `_`，
@@ -72,6 +72,23 @@ SSE/HTTP 的 `url`/`headers`（非密）/`oauth`，以及静态凭据的 `tokenH
 - 路径：`<user data>/servers.json`。
 - 读取：文件不存在→默认配置；`port` 为 0→7331；读后 `EnsureAliases`。
 - 保存：2 空格缩进的 JSON，末尾换行；先写临时文件（0600）再原子 rename。
+
+### 客户端访问限制
+
+`clientRules`：`[{client, denied: [serverId…]}]`——"这个客户端不能用这些服务器"。
+没有规则就没有限制；同名规则的 `denied` 取并集；规则里没有任何服务器时这条规则被删掉。
+
+- 客户端 = `initialize` 里 `clientInfo.name`，即 Routes 页显示的名字。
+- 匹配：去首尾空白后 ASCII 不区分大小写**全名相等**（`"Codex"` = `"codex"`，
+  但 `"Claude Code"` ≠ `"claude-code"`）。
+- 没给名字的客户端、网关没发过会话号的调用者，不受任何规则限制。
+- 生效点（`mcp_endpoint.zig`，按会话号取客户端名）：
+  - `tools/list`：不列出被禁服务器的 tool。
+  - `tools/call`：调用被禁服务器的 tool → 工具结果错误
+    `"<name> is not available to this client"`，不到达上游。
+  - `gateway__list_servers`：不描述被禁服务器，tools 计数相应减少。
+- 改动规则后通知已打开的 SSE 流重新 `tools/list`（`notifyToolsChanged`）。
+- 这是"让某个 agent 别用某个服务"的开关，不是安全边界：客户端可以报别的名字。
 
 ### 凭据库
 
@@ -378,6 +395,29 @@ stderr 日志：最多 50 行，单行超过 512 字节截断并加 `"..."`；�
   测试调用（JSON 文本区，占位 `{"path": "/tmp"}`）、`"Calling…"`、`"Call tool"`、
   清除结果；结果错误显示为红色。
 
+### Client access 页
+
+排在 Tools 与 Settings 之间；页头 `Client access`，副标题
+"Which servers each client may use, and which it is kept away from."。
+
+- 说明卡：开关关掉即把该服务器从该客户端拿走（不提供工具、调用被拒、网关自己的
+  服务器列表也不点名）；还没有任何客户端时补一句
+  "No client has connected yet. Name one below to restrict it before it does."。
+- 每个已知客户端一张卡（规则里点名的 + 连接过的，按名字去重）：shield 徽章、名字、
+  折叠箭头；折叠时名字行右侧显示 "N of M servers allowed" 摘要，点名字所在行即
+  展开/收起它的服务器列表。展开后每台服务器一行开关（开=可用）；有规则时名字行右侧
+  有 `Forget`（删掉它的全部规则；它在折叠区之外，忘记不会顺带折叠）。切换开关后保存、
+  通知客户端重列工具，并记活动
+  "<client> can no longer use <server>" / "<client> can use <server> again"。
+  卡片默认折叠；展开状态只记在 `AccessUi.opened`（会话内，不写配置）。
+- 最后一张卡是命名 combobox：`Client name` 输入框（占位 `codex`）+ 右侧 28×28 箭头按钮，
+  打开后列出连接过的客户端（按名字去重），随输入内容不区分大小写做子串过滤；点一行即
+  把名字填进输入框、收起列表并展开该客户端的卡片。按钮文案随名字是否已列出变化：未列出
+  为 `Add client`（点名尚未连接的客户端，成功后展开它的开关），已列出为 `Show client`
+  （只展开它的卡片）；空名不可用。操作按钮靠卡片右边缘，与输入框和箭头分开。没有任何客户端连接过时列表里显示
+  "No client has connected yet, so there is nothing to pick from."，过滤后无匹配显示
+  "No connected client matches what you typed."。提示这是开关不是安全边界。
+
 ### Settings 页
 
 五张卡（Startup 只有 macOS 有）：
@@ -415,6 +455,8 @@ stderr 日志：最多 50 行，单行超过 512 字节截断并加 `"..."`；�
 - 全部测试在进程内运行；UI 用 `ui.Tester` 离屏驱动 1080×740 窗口。
 - 每个测试自建 gateway 与内存凭据库，不开窗口；registry 与“打开浏览器”可注入 stub。
 - 用户目录用临时目录隔离；测试不写临时目录之外，不碰剪贴板。
+- 客户端限制：`access.zig` 单元测试、配置往返、端点端到端（真实 HTTP + 独立会话号）、
+  Client access 页 UI 测试。
 - 断言覆盖：空态文案、开关语义、过滤、表单校验、导入与导出、令牌轮换、快捷键提示、
   颜色（状态胶囊/状态点/卡片悬停与阴影）、减少动效时仍能换页、桌面字号与对比度偏好。
 

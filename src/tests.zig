@@ -3,6 +3,7 @@
 const std = @import("std");
 
 const modules = .{
+    @import("access.zig"),
     @import("config.zig"),
     @import("credentials.zig"),
     @import("json_util.zig"),
@@ -43,6 +44,7 @@ test {
     _ = @import("ui_test.zig");
     _ = @import("ui_test_servers.zig");
     _ = @import("ui_test_routes.zig");
+    _ = @import("ui_test_access.zig");
     _ = @import("ui_test_market.zig");
     _ = @import("ui_test_tools.zig");
     _ = @import("ui_test_window.zig");

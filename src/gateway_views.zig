@@ -4,6 +4,7 @@
 const std = @import("std");
 const json = @import("json_util.zig");
 const gateway_mod = @import("gateway.zig");
+const access = @import("access.zig");
 
 const Gateway = gateway_mod.Gateway;
 pub const ServerView = gateway_mod.ServerView;
@@ -124,12 +125,15 @@ pub fn healthJSON(g: *Gateway, a: std.mem.Allocator) ![]u8 {
     return doc.dump();
 }
 
-/// The answer to the gateway's own meta tool: the servers it aggregates.
-pub fn metaToolJSON(g: *Gateway, a: std.mem.Allocator) ![]u8 {
+/// The answer to the gateway's own meta tool: the servers it aggregates,
+/// less the ones the asking client may not use. A client is told only about
+/// what it may call, so a server taken away from it is not described to it.
+pub fn metaToolJSON(g: *Gateway, a: std.mem.Allocator, denied: []const []const u8) ![]u8 {
     const views = try servers(g, a);
     var doc: json.J = .object(a);
     var list: json.J = .array(a);
     for (views) |v| {
+        if (access.isDenied(denied, v.config.id)) continue;
         var row: json.J = .object(a);
         row.put("name", .str(a, v.config.name));
         row.put("transport", .str(a, v.config.transport.name()));
@@ -139,7 +143,9 @@ pub fn metaToolJSON(g: *Gateway, a: std.mem.Allocator) ![]u8 {
         list.add(row);
     }
     doc.put("servers", list);
-    doc.put("tools", .int(a, @intCast(g.tools.count())));
+    var tools = g.tools.count();
+    for (denied) |id| tools -|= g.tools.countFor(id);
+    doc.put("tools", .int(a, @intCast(tools)));
     return doc.dumpIndent();
 }
 
@@ -191,7 +197,7 @@ test "the meta tool describes the configured servers" {
     var g = Gateway.init(a, std.testing.io, &cfg, &store, "0.1.0");
     defer _ = g.deinit();
 
-    const doc = try json.parse(a, try metaToolJSON(&g, a));
+    const doc = try json.parse(a, try metaToolJSON(&g, a, &.{}));
     const list = json.getArray(doc, "servers").?;
     try std.testing.expectEqual(@as(usize, 1), list.items.len);
     try std.testing.expectEqualStrings("Files", json.getString(list.items[0], "name").?);

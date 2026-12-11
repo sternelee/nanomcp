@@ -5,13 +5,14 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 
 pub const config = @import("config.zig");
+pub const access = @import("access.zig");
 pub const credentials = @import("credentials.zig");
 pub const gateway = @import("gateway.zig");
 pub const registry = @import("registry.zig");
 pub const editor = @import("editor.zig");
 pub const login = @import("login.zig");
 
-pub const Page = enum { servers, market, routes, tools, settings };
+pub const Page = enum { servers, market, routes, tools, access, settings };
 
 /// What the gateway reports to the servers it connects to, and the build the
 /// sidebar names.
@@ -135,6 +136,42 @@ pub const SettingsUi = struct {
     copied: []const u8 = "",
 };
 
+/// What the Client access page holds between frames.
+pub const AccessUi = struct {
+    /// The client being named, before it has connected.
+    client: ui.TextBuffer = .{},
+    /// Whether the list of clients that have connected is open under the
+    /// name field.
+    picking: bool = false,
+    /// The clients whose servers are showing, by name. Every other card is
+    /// folded, so the page is a list of names until one is opened. The
+    /// copies live in the configuration's arena, which is freed when the
+    /// app exits.
+    opened: std.ArrayListUnmanaged([]const u8) = .empty,
+
+    pub fn isOpen(s: *const AccessUi, client: []const u8) bool {
+        for (s.opened.items) |name| {
+            if (access.sameClient(name, client)) return true;
+        }
+        return false;
+    }
+
+    /// Opens a client's servers, or folds them away again. The name is
+    /// copied: the page's own copy lives only as long as the frame that
+    /// made it.
+    pub fn setOpen(s: *AccessUi, a: std.mem.Allocator, client: []const u8, open: bool) void {
+        for (s.opened.items, 0..) |name, i| {
+            if (!access.sameClient(name, client)) continue;
+            if (open) return;
+            _ = s.opened.swapRemove(i);
+            return;
+        }
+        if (!open) return;
+        const copy = a.dupe(u8, std.mem.trim(u8, client, " \t\r\n")) catch return;
+        s.opened.append(a, copy) catch {};
+    }
+};
+
 pub const App = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -167,6 +204,7 @@ pub const App = struct {
     servers: ServersUi = .{},
     market: MarketUi = .{},
     tools: ToolsUi = .{},
+    access: AccessUi = .{},
     settings: SettingsUi = .{},
 
     const Self = @This();

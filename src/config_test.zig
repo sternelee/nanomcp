@@ -1,6 +1,7 @@
 //! The settings tests: loading, saving, and what each field may hold.
 const std = @import("std");
 const config = @import("config.zig");
+const access = @import("access.zig");
 
 const test_dir = "/tmp/nanomcp-test-config";
 
@@ -185,6 +186,60 @@ test "inbound modes agree about needing a token, and have labels" {
     try std.testing.expectEqualStrings("Token + OAuth", oauth.label());
     const nonsense: config.InboundMode = .{ .other = "nonsense" };
     try std.testing.expect(!nonsense.valid());
+}
+
+test "a client's restrictions survive being saved and loaded" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var arena_state = freshArena();
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const dir = try std.fs.path.join(a, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+
+    const rules = [_]access.Rule{
+        .{ .client = "codex", .denied = &.{"s1"} },
+        .{ .client = "Claude Code", .denied = &.{ "s2", "s3" } },
+    };
+    const cfg: config.Config = .{ .port = 7331, .client_rules = &rules };
+    try config.save(io, a, cfg, dir);
+
+    const loaded = try config.load(a, io, dir);
+    try std.testing.expectEqual(@as(usize, 2), loaded.client_rules.len);
+    try std.testing.expectEqualStrings("codex", loaded.client_rules[0].client);
+    try std.testing.expectEqual(@as(usize, 1), loaded.client_rules[0].denied.len);
+    try std.testing.expectEqualStrings("s1", loaded.client_rules[0].denied[0]);
+    try std.testing.expectEqualStrings("Claude Code", loaded.client_rules[1].client);
+    try std.testing.expectEqual(@as(usize, 2), loaded.client_rules[1].denied.len);
+    // The name is matched as it was written, whatever its case. It is the
+    // whole name: a client that calls itself "claude-code" is not the one a
+    // rule names "Claude Code".
+    try std.testing.expect(access.denied(loaded.client_rules, "CODEX", "s1"));
+    try std.testing.expect(access.denied(loaded.client_rules, "claude code", "s3"));
+    try std.testing.expect(!access.denied(loaded.client_rules, "claude code", "s1"));
+    try std.testing.expect(!access.denied(loaded.client_rules, "claude-code", "s3"));
+}
+
+test "a configuration with no restrictions writes none, and reads none" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var arena_state = freshArena();
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const dir = try std.fs.path.join(a, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+
+    const cfg: config.Config = .{ .port = 7331 };
+    try config.save(io, a, cfg, dir);
+
+    const written = try std.Io.Dir.cwd().readFileAlloc(io, try config.filePath(a, dir), a, .limited(1 << 20));
+    try std.testing.expect(std.mem.indexOf(u8, written, "clientRules") == null);
+
+    const loaded = try config.load(a, io, dir);
+    try std.testing.expectEqual(@as(usize, 0), loaded.client_rules.len);
+    try std.testing.expect(!access.denied(loaded.client_rules, "codex", "s1"));
 }
 
 test "the inbound mode survives being saved and loaded" {

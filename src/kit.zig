@@ -88,10 +88,10 @@ pub fn pageEmpty(c: *ui.Context, k: theme.Colors, icon: []const u8, title_s: []c
     ui.text(c, sub, .{ .size = 12, .color = k.tertiary });
 }
 
-/// ⌘1–⌘5 pick a page; ⌘K searches tools; Escape goes to Servers, unless a
+/// ⌘1–⌘6 pick a page; ⌘K searches tools; Escape goes to Servers, unless a
 /// dialog is open over the page and takes it.
 pub fn keys(c: *ui.Context, s: *App, dialog_open: bool) void {
-    const pages = .{ .servers, .market, .routes, .tools, .settings };
+    const pages = .{ .servers, .market, .routes, .tools, .access, .settings };
     const all = comptime std.enums.values(state_mod.Page);
     inline for (all, 0..) |p, i| {
         if (c.shortcut(.{ .key = @as(u21, '0') + @as(u21, i) + 1, .cmd = true })) {

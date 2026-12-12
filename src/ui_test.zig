@@ -577,7 +577,7 @@ test "the keyboard shortcuts go to each page" {
     try openWindow(&t, f, a);
     defer t.deinit();
 
-    const pages = [_]state.Page{ .servers, .market, .routes, .tools, .access, .settings };
+    const pages = [_]state.Page{ .servers, .market, .routes, .tools, .builtin, .access, .settings };
     for (pages, 0..) |p, i| {
         const key: u21 = '1' + @as(u21, @intCast(i));
         _ = t.shortcut(.{ .key = key, .cmd = true });
@@ -603,6 +603,7 @@ test "each page names itself" {
         .{ .page = .routes, .says = "Agents connected to the gateway, and how they use it." },
         .{ .page = .tools, .says = "What clients of the gateway see, named after the server each tool comes from." },
         .{ .page = .access, .says = "Which servers each client may use, and which it is kept away from." },
+        .{ .page = .builtin, .says = "The tools this gateway serves itself, so an agent can work on this machine." },
         .{ .page = .settings, .says = "Where the gateway listens, and what it has been doing." },
     };
     for (cases) |c| {

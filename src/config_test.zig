@@ -256,3 +256,43 @@ test "the inbound mode survives being saved and loaded" {
     const loaded = try config.load(a, io, test_dir);
     try std.testing.expectEqual(config.InboundMode.oauth, loaded.inboundMode());
 }
+
+test "the built-in tool switches survive being saved and loaded" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var arena_state = freshArena();
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const dir = try std.fs.path.join(a, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+
+    const cfg: config.Config = .{ .port = 7331, .builtin_tools = .{ .read = true, .unsafe_shell = true } };
+    try config.save(io, a, cfg, dir);
+
+    const loaded = try config.load(a, io, dir);
+    try std.testing.expect(loaded.builtin_tools.read);
+    try std.testing.expect(!loaded.builtin_tools.write);
+    try std.testing.expect(!loaded.builtin_tools.shell);
+    try std.testing.expect(loaded.builtin_tools.unsafe_shell);
+}
+
+test "a configuration with no built-in tools writes none, and reads none" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var arena_state = freshArena();
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const dir = try std.fs.path.join(a, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+
+    const cfg: config.Config = .{ .port = 7331 };
+    try config.save(io, a, cfg, dir);
+
+    const written = try std.Io.Dir.cwd().readFileAlloc(io, try config.filePath(a, dir), a, .limited(1 << 20));
+    try std.testing.expect(std.mem.indexOf(u8, written, "builtinTools") == null);
+
+    const loaded = try config.load(a, io, dir);
+    try std.testing.expect(!loaded.builtin_tools.any());
+}

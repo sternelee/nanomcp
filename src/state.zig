@@ -12,7 +12,9 @@ pub const registry = @import("registry.zig");
 pub const editor = @import("editor.zig");
 pub const login = @import("login.zig");
 
-pub const Page = enum { servers, market, routes, tools, access, settings };
+/// The pages, in the order the sidebar offers them: ⌘1 to ⌘7 follow this
+/// order, so a shortcut still lands on the page it sits beside.
+pub const Page = enum { servers, market, routes, tools, builtin, access, settings };
 
 /// What the gateway reports to the servers it connects to, and the build the
 /// sidebar names.

@@ -61,7 +61,7 @@ SSE/HTTP 的 `url`/`headers`（非密）/`oauth`，以及静态凭据的 `tokenH
 
 ### Config
 
-字段：`port`、`servers`、`inbound`、`clientRules`、`sidebarCollapsed`；默认 `{port: 7331, inbound: off}`；
+字段：`port`、`servers`、`inbound`、`clientRules`、`builtinTools`、`sidebarCollapsed`；默认 `{port: 7331, inbound: off}`；
 `Server(id)`、`Upsert`、`Remove`。
 
 `EnsureAliases()`：alias 为空时由 name 生成——转小写，保留字母数字，`-_空格.` 转 `_`，
@@ -77,6 +77,8 @@ SSE/HTTP 的 `url`/`headers`（非密）/`oauth`，以及静态凭据的 `tokenH
 
 `clientRules`：`[{client, denied: [serverId…]}]`——"这个客户端不能用这些服务器"。
 没有规则就没有限制；同名规则的 `denied` 取并集；规则里没有任何服务器时这条规则被删掉。
+`denied` 里也可以放内置工具的档位 id（`builtin:read` / `builtin:write` / `builtin:shell` /
+`builtin:unsafe_shell`）：读配置时含冒号的服务器 id 会被 `validId` 丢弃，所以两类拒绝不会混淆。
 
 - 客户端 = `initialize` 里 `clientInfo.name`，即 Routes 页显示的名字。
 - 匹配：去首尾空白后 ASCII 不区分大小写**全名相等**（`"Codex"` = `"codex"`，
@@ -87,8 +89,71 @@ SSE/HTTP 的 `url`/`headers`（非密）/`oauth`，以及静态凭据的 `tokenH
   - `tools/call`：调用被禁服务器的 tool → 工具结果错误
     `"<name> is not available to this client"`，不到达上游。
   - `gateway__list_servers`：不描述被禁服务器，tools 计数相应减少。
+  - 内置工具：`tools/list` 不列出被禁档位的工具；`tools/call` 调被禁档位的工具 → 同一句
+    `"<name> is not available to this client"`，不调用处理函数。
 - 改动规则后通知已打开的 SSE 流重新 `tools/list`（`notifyToolsChanged`）。
 - 这是"让某个 agent 别用某个服务"的开关，不是安全边界：客户端可以报别的名字。
+
+### 内置工具（Built-in tools）
+
+网关自己提供的一组工具，在本进程里直接读写本机文件、启动程序，名字前缀 `gateway__`。
+`builtinTools`：`{read, write, shell, unsafeShell}`，四个开关**默认全关**；只有打开某一档，
+这一档的工具才会出现在 `tools/list` 里。
+
+- 档位（`builtin_api.zig` 的 `Tier`）：
+  - `read`：`list_directory`、`read_file`、`search_files`
+  - `write`：`write_file`、`edit_file`、`apply_patch`、`transfer_file`
+  - `shell`：`run_command`（不经过 shell；默认只允许 `safeExecutables` 名单里的程序，
+    打开 `unsafeShell` 后才允许名单外的）
+  - `unsafeShell`：`run_shell`（脚本交给 shell 解释，等同于该账户能做的任何事）
+- 生效点（`builtin.zig`）：`tools/list` 在聚合结果之后追加已开启档位的工具；
+  `tools/call` 命中内置工具名时先查档位——未开启返回工具错误
+  `"<name> is not enabled in Built-in tools"`；被该客户端的规则拒掉的档位返回
+  `"<name> is not available to this client"`（与服务器的措辞一致），这一档的工具也不进它的
+  `tools/list`；参数按工具 schema 校验，不合则
+  `"Invalid tool arguments."`；通过后才调用处理函数。
+- 内置工具在 `tools/call` 里先于上游判定，与 `gateway__list_servers` 同一先例；
+  上游服务器若把 alias 起成 `gateway`，同名工具会被内置工具遮蔽。
+- 目录不受限：没有 allowed roots，也没有"私有路径"过滤；路径解析统一走 `resolvePath`
+  （展开 `~`、相对路径补成绝对、已存在的路径解析符号链接）。
+- 与 Client access 联动：全局开关决定"给不给"，按客户端的规则决定"给谁"——被某客户端
+  拒掉的档位，对该客户端既不出现在 `tools/list` 里，调用也被拒；其他客户端不受影响。
+- 处理函数内部不做任何权限判断，权限只在这一层查一次；启动程序的调用持同一把锁，
+  避免"名单外程序"开关被另一个线程读到一半。
+- `run_command` 的"名单外程序"开关是 `unsafeShell` 档的：某客户端被规则拒掉
+  `builtin:unsafe_shell` 后，即使 `shell` 档开着，它也只能启动 `safeExecutables` 里的程序
+  （`builtin.zig` 里 `allow_unsafe` 同时看全局开关和该客户端的规则）。
+- `tools/list` 不列出被**已开启**的内置工具遮蔽的上游同名工具：调用时内置工具先判定，
+  上游那份永远到不了，列出来只会让客户端看到一个它够不着的名字。内置工具没开启或该客户端
+  被拒时，上游那份照常列出。
+- 写入类动作的"不毁掉已有数据"约定：
+  - `transfer_file` 的 `copy` / `move` 拒绝源与目标是同一条路径（两边都已解析，符号链接也算）。
+  - `move` 先 `rename`（一步替换），只有文件系统替换不了（目标是非空目录，或类型不匹配）
+    且调用方给了 `overwrite` 时才先删目标再重试一次；跨文件系统时先拷贝、成功后才删源。
+  - `download_url` 写到目标旁的 `<path>.<hex>.part`，校验 `expectedFileSha256` 通过后才
+    `rename` 就位；失败或超限时删掉临时文件，目标原有内容不动。上限在流式读取过程中累计，
+    不是读完整段再判断。
+  - `upload_url` 在发送前校验 `expectedFileSha256`，不符则不发。
+- 输出截断按 UTF-8 边界（`builtin_api.utf8Boundary`）：截断点落在字符中间时向前退到上一个
+  字符，否则 JSON 字符串会被写成字节数组。
+- `search_files`：
+  - 每个文件的内容读完即释放（用 `page_allocator`，请求 arena 的 `free` 收不回内存）；
+    命中的行文本拷进请求 arena，不指向已释放的缓冲。
+  - 跳过的文件（超过单文件上限、读不出、含零字节）在 `filesSkipped` 里报出来。
+  - `truncated` 只在匹配数**多于** `maxResults` 时为真；正好等于不算被截断。
+  - `fileType: "any"` 同时返回目录与文件；带 `query` 时目录不参与（目录里没有可搜的文本）。
+- `apply_patch`：
+  - hunk 定位对齐参考项目：头里的行号只是提示——从提示处向前扫，再从文件开头回绕；
+    先精确匹配，再忽略行尾空白；后续 hunk 从上一个 hunk 写完的位置继续找（游标）；
+    只含 `+` 的 hunk 没有可匹配的内容，插到提示处，`*** End of File` 时插到文件末。
+  - unified diff 里一个文件的 hunk 到哪里结束，按 hunk 头声明的行数来定：被删除的行本身
+    就可能以 `--- ` 开头（参考项目在这里会提前截断）。
+  - 全部操作算通之前不写盘；但写盘阶段是逐个文件顺序写，不是原子的——盘满或某个文件写不进去
+    时，前面已经写过的文件不会退回。
+- `read_file` 的行号先钳制再做算术：`startLine` 超过 `totalLines + 1` 时按 `totalLines + 1` 算，
+  调用方给一个 i64 存不下的数不会让进程崩掉。
+- `run_shell` / `run_command` 的看门狗线程起不来时立刻杀掉子进程并报错，而不是让命令在
+  没有任何超时保护的情况下跑下去。
 
 ### 凭据库
 
@@ -397,7 +462,7 @@ stderr 日志：最多 50 行，单行超过 512 字节截断并加 `"..."`；�
 
 ### Client access 页
 
-排在 Tools 与 Settings 之间；页头 `Client access`，副标题
+排在 Built-in tools 与 Settings 之间（⌘6）；页头 `Client access`，副标题
 "Which servers each client may use, and which it is kept away from."。
 
 - 说明卡：开关关掉即把该服务器从该客户端拿走（不提供工具、调用被拒、网关自己的
@@ -410,6 +475,16 @@ stderr 日志：最多 50 行，单行超过 512 字节截断并加 `"..."`；�
   通知客户端重列工具，并记活动
   "<client> can no longer use <server>" / "<client> can use <server> again"。
   卡片默认折叠；展开状态只记在 `AccessUi.opened`（会话内，不写配置）。
+- 只列**已启用**的服务器：在 Servers 里关掉的服务器对谁都不提供工具，这里再给一个开关
+  也改不了什么，所以不画这一行；摘要里的 M 也是已启用的台数。它已有的规则不会被删，
+  服务器重新打开后那一行连同规则一起回来。一台都没开时，展开的卡片显示
+  "No server is switched on, so there is nothing to keep this client off."（与
+  "No servers are configured yet." 区分开）；内置工具四个档位的开关不受影响。
+- 服务器行之后是内置工具的四个档位，各一行开关（档位名 + 右侧 `Built-in tools` 标注）：
+  关掉即把该档位从该客户端拿走，写入的规则 id 是 `builtin:<tier>`。活动文案与服务器同形，
+  主体写成 `Built-in tools: <档位>`（"<client> can no longer use Built-in tools: Read"）。
+  说明卡补一句：内置工具同样列在这里，某档位在这里关掉后，即使在 Built-in tools 里开着，
+  也不提供给该客户端。
 - 最后一张卡是命名 combobox：`Client name` 输入框（占位 `codex`）+ 右侧 28×28 箭头按钮，
   打开后列出连接过的客户端（按名字去重），随输入内容不区分大小写做子串过滤；点一行即
   把名字填进输入框、收起列表并展开该客户端的卡片。按钮文案随名字是否已列出变化：未列出
@@ -417,6 +492,19 @@ stderr 日志：最多 50 行，单行超过 512 字节截断并加 `"..."`；�
   （只展开它的卡片）；空名不可用。操作按钮靠卡片右边缘，与输入框和箭头分开。没有任何客户端连接过时列表里显示
   "No client has connected yet, so there is nothing to pick from."，过滤后无匹配显示
   "No connected client matches what you typed."。提示这是开关不是安全边界。
+
+### Built-in tools 页
+
+排在 Tools 与 Client access 之间（⌘5）；页头 `Built-in tools`，副标题
+"The tools this gateway serves itself, so an agent can work on this machine."。
+
+- 说明卡：开关打开后，这些工具对**所有**连接的客户端开放（Client access 仍可单独把某个
+  客户端挡在某一档之外），且不限制能访问的文件或目录；关掉即收回，客户端再调用会被拒绝。
+- 四张卡各对应一个档位（Read / Write / Run commands / Run shell scripts）：徽章、标题、
+  一句说明、右侧开关；卡内列出该档位的工具名（`gateway__<name>`）与描述——开关关着时也列，
+  让用户在看到清单的前提下做决定。
+- 切换开关后保存、通知客户端重列工具，并记活动
+  "<档位> tools are on" / "<档位> tools are off"。
 
 ### Settings 页
 
@@ -457,6 +545,10 @@ stderr 日志：最多 50 行，单行超过 512 字节截断并加 `"..."`；�
 - 用户目录用临时目录隔离；测试不写临时目录之外，不碰剪贴板。
 - 客户端限制：`access.zig` 单元测试、配置往返、端点端到端（真实 HTTP + 独立会话号）、
   Client access 页 UI 测试。
+- 内置工具：契约与参数校验（`builtin_api.zig`）、档位与分发（`builtin.zig`）、
+  各处理器模块的内联测试、端点端到端（真实 HTTP）、Built-in tools 页 UI 测试。
+- 按客户端拒掉某一档：`builtin.zig` 单元测试、端点端到端（两个会话对比）、
+  Client access 页的档位开关 UI 测试。
 - 断言覆盖：空态文案、开关语义、过滤、表单校验、导入与导出、令牌轮换、快捷键提示、
   颜色（状态胶囊/状态点/卡片悬停与阴影）、减少动效时仍能换页、桌面字号与对比度偏好。
 

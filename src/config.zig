@@ -261,6 +261,21 @@ pub const ServerConfig = struct {
     }
 };
 
+/// Which of the gateway's own tools are on, by what they may do. Every tier
+/// is off until the user turns it on: a tool that can change this machine is
+/// not offered to an agent until someone has said it may be.
+pub const BuiltinTools = struct {
+    read: bool = false,
+    write: bool = false,
+    shell: bool = false,
+    unsafe_shell: bool = false,
+
+    /// Whether any tier at all is on.
+    pub fn any(b: BuiltinTools) bool {
+        return b.read or b.write or b.shell or b.unsafe_shell;
+    }
+};
+
 /// Everything the app persists outside the credential store.
 pub const Config = struct {
     port: i32 = default_port,
@@ -269,6 +284,8 @@ pub const Config = struct {
     inbound: InboundMode = .off,
     /// Which servers each client may not use, by the name it connects with.
     client_rules: []const access.Rule = &.{},
+    /// Which of the gateway's own tools are on.
+    builtin_tools: BuiltinTools = .{},
     /// Remembers the window sidebar's folded state.
     sidebar_collapsed: bool = false,
 
@@ -364,6 +381,19 @@ pub const Config = struct {
             }
             try jw.endArray();
         }
+        if (c.builtin_tools.any()) {
+            try jw.objectField("builtinTools");
+            try jw.beginObject();
+            try jw.objectField("read");
+            try jw.write(c.builtin_tools.read);
+            try jw.objectField("write");
+            try jw.write(c.builtin_tools.write);
+            try jw.objectField("shell");
+            try jw.write(c.builtin_tools.shell);
+            try jw.objectField("unsafeShell");
+            try jw.write(c.builtin_tools.unsafe_shell);
+            try jw.endObject();
+        }
         if (c.sidebar_collapsed) {
             try jw.objectField("sidebarCollapsed");
             try jw.write(true);
@@ -428,11 +458,20 @@ pub fn filePath(a: std.mem.Allocator, dir: []const u8) ![]u8 {
     return std.fs.path.join(a, &.{ dir, "servers.json" });
 }
 
+/// The built-in switches as the settings file spells them.
+const BuiltinWire = struct {
+    read: bool = false,
+    write: bool = false,
+    shell: bool = false,
+    unsafeShell: bool = false,
+};
+
 const Wire = struct {
     port: i32 = default_port,
     servers: []const ServerConfig = &.{},
     inbound: InboundMode = .off,
     clientRules: []const access.Rule = &.{},
+    builtinTools: BuiltinWire = .{},
     sidebarCollapsed: bool = false,
 };
 
@@ -452,6 +491,12 @@ pub fn load(a: std.mem.Allocator, io: std.Io, dir: []const u8) !Config {
         .servers = wire.servers,
         .inbound = wire.inbound,
         .client_rules = wire.clientRules,
+        .builtin_tools = .{
+            .read = wire.builtinTools.read,
+            .write = wire.builtinTools.write,
+            .shell = wire.builtinTools.shell,
+            .unsafe_shell = wire.builtinTools.unsafeShell,
+        },
         .sidebar_collapsed = wire.sidebarCollapsed,
     };
     if (cfg.port == 0) cfg.port = default_port;

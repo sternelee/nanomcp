@@ -5,6 +5,7 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const access = @import("access.zig");
 const auth = @import("auth.zig");
+const config = @import("config.zig");
 const ui_test = @import("ui_test.zig");
 const view = @import("view.zig").view;
 
@@ -217,3 +218,100 @@ test "the name field offers the clients that have connected" {
     try std.testing.expect(t.hasText("Show client"));
 }
 
+test "a server that is switched off has no switch here, and it comes back with the server" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    var off = ui_test.stdioServer();
+    off.enabled = false;
+    const f = try Fixture.init(a, &.{ off, ui_test.secondRemoteServer() });
+    defer f.deinit();
+    _ = f.app.gw.routes.introduce("sess-1", "codex", "1.0.0", "2025-06-18", auth.now(std.testing.io));
+
+    var t: ui.Tester = undefined;
+    try openAccess(&t, f, a);
+    defer t.deinit();
+
+    // Folded, the card counts the servers that are on rather than the ones
+    // that are configured.
+    try std.testing.expect(t.hasText("1 of 1 servers allowed"));
+
+    try clickClient(&t, "codex", a);
+    t.frame();
+    // A server that is off offers nothing to anyone, so a switch for it could
+    // not change what this client may call.
+    try std.testing.expect(switchBeside(&t, "Filesystem") == null);
+    try std.testing.expect(switchBeside(&t, "Remote") != null);
+    // The gateway's own tools are still there to be kept away from.
+    try std.testing.expect(switchBeside(&t, "Read") != null);
+
+    // Switching the server back on brings its switch back with it.
+    f.app.cfg.servers = try a.dupe(config.ServerConfig, &.{ ui_test.stdioServer(), ui_test.secondRemoteServer() });
+    t.frame();
+    try std.testing.expect(switchBeside(&t, "Filesystem") != null);
+}
+
+test "a client with nothing switched on is told so" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    var off = ui_test.stdioServer();
+    off.enabled = false;
+    const f = try Fixture.init(a, &.{off});
+    defer f.deinit();
+    _ = f.app.gw.routes.introduce("sess-1", "codex", "1.0.0", "2025-06-18", auth.now(std.testing.io));
+
+    var t: ui.Tester = undefined;
+    try openAccess(&t, f, a);
+    defer t.deinit();
+
+    try clickClient(&t, "codex", a);
+    t.frame();
+    try std.testing.expect(t.hasText("No server is switched on, so there is nothing to keep this client off."));
+    // It is not the same as having no server at all.
+    try std.testing.expect(!t.hasText("No servers are configured yet."));
+}
+
+test "a client's card keeps it off a tier of the gateway's own tools" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const f = try Fixture.init(a, &.{ui_test.stdioServer()});
+    defer f.deinit();
+    _ = f.app.gw.routes.introduce("sess-1", "codex", "1.0.0", "2025-06-18", auth.now(std.testing.io));
+
+    var t: ui.Tester = undefined;
+    try openAccess(&t, f, a);
+    defer t.deinit();
+
+    try clickClient(&t, "codex", a);
+    t.frame();
+    // Every tier of the gateway's own tools has a switch of its own, beside
+    // the servers.
+    try std.testing.expect(switchBeside(&t, "Read") != null);
+    try std.testing.expect(switchBeside(&t, "Write") != null);
+    try std.testing.expect(switchBeside(&t, "Run commands") != null);
+    try std.testing.expect(switchBeside(&t, "Run shell scripts") != null);
+    // Each row says where the tier comes from, since a server may be called
+    // anything at all.
+    try std.testing.expect((try textsNamed(&t, "Built-in tools", a)).len >= 4);
+
+    try clickSwitchBeside(&t, "Run shell scripts");
+    try std.testing.expect(access.denied(f.app.cfg.client_rules, "codex", "builtin:unsafe_shell"));
+    // Only the tier whose switch was turned off is taken away.
+    try std.testing.expect(!access.denied(f.app.cfg.client_rules, "codex", "builtin:read"));
+    try std.testing.expect(!access.denied(f.app.cfg.client_rules, "codex", "s1"));
+    // The gateway says what it did, for the activity list.
+    const events = f.app.gw.events.items;
+    try std.testing.expect(events.len > 0);
+    try std.testing.expect(std.mem.indexOf(u8, events[events.len - 1].text, "codex can no longer use Built-in tools: Run shell scripts") != null);
+
+    // Turning it back on gives the tier back, and leaves no rule behind once
+    // nothing else is denied.
+    try clickSwitchBeside(&t, "Run shell scripts");
+    try std.testing.expect(!access.denied(f.app.cfg.client_rules, "codex", "builtin:unsafe_shell"));
+    try std.testing.expectEqual(@as(usize, 0), f.app.cfg.client_rules.len);
+}

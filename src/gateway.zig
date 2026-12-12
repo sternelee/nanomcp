@@ -14,6 +14,7 @@ const views = @import("gateway_views.zig");
 const server = @import("server.zig");
 const lifecycle = @import("gateway_serve.zig");
 const access = @import("access.zig");
+const builtin_api = @import("builtin_api.zig");
 
 /// How one configured server is doing.
 pub const Status = enum {
@@ -324,6 +325,30 @@ pub const Gateway = struct {
         const update = try access.setDenied(a, g.cfg.client_rules, client, server_id, deny);
         g.cfg.client_rules = update.rules;
         return update.changed;
+    }
+
+    /// Which of the gateway's own tools are on, as the user set them.
+    pub fn builtinTools(g: *Gateway) config.BuiltinTools {
+        g.mu.lockUncancelable(g.io);
+        defer g.mu.unlock(g.io);
+        return g.cfg.builtin_tools;
+    }
+
+    /// Turns one tier of the gateway's own tools on or off, and reports
+    /// whether it changed. The lock is what makes the edit safe against a
+    /// request handler reading them on its own thread.
+    pub fn setBuiltinTier(g: *Gateway, tier: builtin_api.Tier, on: bool) bool {
+        g.mu.lockUncancelable(g.io);
+        defer g.mu.unlock(g.io);
+        const switch_on = switch (tier) {
+            .read => &g.cfg.builtin_tools.read,
+            .write => &g.cfg.builtin_tools.write,
+            .shell => &g.cfg.builtin_tools.shell,
+            .unsafe_shell => &g.cfg.builtin_tools.unsafe_shell,
+        };
+        if (switch_on.* == on) return false;
+        switch_on.* = on;
+        return true;
     }
 
     /// Names a client the rules do not know yet, so its switches show before

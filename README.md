@@ -21,15 +21,22 @@
 - **Callers.** The gateway can be open, ask for a token of its own, or be an
   OAuth 2.1 authorization server itself, issuing tokens to the clients that
   call it, with a consent page and a token lifetime.
-- **Per-client access.** A switch per client and server: keep one agent off a
-  server (say, Codex off Computer use) and it is offered neither that server's
-  tools nor its name, and its calls to them are refused.
+- **Per-client access.** A switch per client and server, and one per tier of the
+  built-in tools: keep one agent off a server (say, Codex off Computer use) and
+  it is offered neither that server's tools nor its name, and its calls to them
+  are refused.
+- **Built-in tools.** The gateway can serve tools of its own, so an agent can
+  work on the machine it runs on: list directories, read and search files,
+  write, edit and patch them, copy, move and delete them, and run commands or
+  shell scripts. Every tier is off until you turn it on, and client access can
+  keep a single client off one of them.
 - **The market.** Search a registry, read a package, install it into the
   configuration in one step.
 - **Pasting a configuration.** The `mcpServers` block other MCP clients
   write can be pasted in as it stands, in any of the shapes they use.
-- **Six pages and a menu bar.** Servers, the market, the routes (who is
-  connected and what they called), the tools, client access, and settings; a
+- **Seven pages and a menu bar.** Servers, the market, the routes (who is
+  connected and what they called), the tools, the built-in tools, client
+  access, and settings; a
   bolt beside
   the clock whose menu opens the window on either of the two pages a gateway
   is looked at through, and whose title counts the connected agents.

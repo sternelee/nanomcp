@@ -10,6 +10,7 @@ const gateway_mod = @import("gateway.zig");
 const tools_mod = @import("tools.zig");
 const gateway_views = @import("gateway_views.zig");
 const access = @import("access.zig");
+const builtin = @import("builtin.zig");
 
 /// The sessions the older SSE transport keeps, keyed by the identifier in the
 /// endpoint event.
@@ -329,8 +330,7 @@ fn initializeResult(a: std.mem.Allocator, g: *gateway_mod.Gateway, params: json.
     info.put("name", .str(a, "nanomcp"));
     info.put("version", .str(a, g.version));
     result.put("serverInfo", info);
-    result.put("instructions", .str(a,
-        "A gateway that aggregates the tools of several MCP servers. Tool names are prefixed with the server they come from."));
+    result.put("instructions", .str(a, "A gateway that aggregates the tools of several MCP servers. Tool names are prefixed with the server they come from."));
     return result.v;
 }
 
@@ -339,14 +339,24 @@ fn initializeResult(a: std.mem.Allocator, g: *gateway_mod.Gateway, params: json.
 fn toolsList(a: std.mem.Allocator, g: *gateway_mod.Gateway, client: []const u8) !json.Value {
     const denied = try g.deniedServers(a, client);
     const entries = try g.tools.list(a);
+    // The gateway's own tools come last, after everything it aggregates.
+    const own = builtin.enabled(a, g.builtinTools(), denied);
     var list: json.J = .array(a);
     for (entries) |entry| {
         if (access.isDenied(denied, entry.server_id)) continue;
+        // A tool the gateway has of its own under that name answers the call
+        // instead of the upstream, so it is not offered twice: a client that
+        // saw both would be told about a tool it can never reach.
+        if (builtin.shadows(own, entry.name)) continue;
         var tool: json.J = .object(a);
         tool.put("name", .str(a, entry.name));
         tool.put("description", .str(a, entry.description));
         tool.put("inputSchema", .from(a, entry.schema));
         list.add(tool);
+    }
+    for (own) |tool| {
+        const described = builtin.describe(a, tool) orelse continue;
+        list.add(.{ .a = a, .v = described });
     }
     var result: json.J = .object(a);
     result.put("tools", list);
@@ -369,6 +379,12 @@ fn callTool(g: *gateway_mod.Gateway, a: std.mem.Allocator, id: rpc.Id, params: j
         answer.put("content", try textResult(a, text));
         answer.put("isError", .boolean(a, false));
         return rpc.result(a, id, answer.v);
+    }
+
+    // The gateway's own tools run here, on this machine; no upstream ever
+    // sees them. A name that is not one of them is left to the path below.
+    if (builtin.answer(.{ .a = a, .io = g.io, .environ = g.environ }, g.builtinTools(), denied, name, args)) |result| {
+        return rpc.result(a, id, result);
     }
 
     // A client that kept the name of a tool it is no longer offered, or that

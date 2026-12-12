@@ -9,6 +9,7 @@ const theme = @import("theme.zig");
 const state_mod = @import("state.zig");
 const kit = @import("kit.zig");
 const access = @import("access.zig");
+const builtin = @import("builtin.zig");
 const mcp_endpoint = @import("mcp_endpoint.zig");
 const App = state_mod.App;
 
@@ -32,6 +33,11 @@ pub fn page(c: *ui.Context, s: *App, k: theme.Colors) void {
         const card = kit.card(c, k);
         defer card.end();
         ui.text(c, "A switch that is off takes a server away from that client: its tools are not offered to it, its calls to them are refused, and the gateway's own list of servers does not name it.", .{
+            .size = 11,
+            .color = k.secondary,
+            .wrap = true,
+        });
+        ui.text(c, "The gateway's own tools are listed here too, one switch for each tier. A tier that is off here is kept from that client even while it is on in Built-in tools.", .{
             .size = 11,
             .color = k.secondary,
             .wrap = true,
@@ -63,8 +69,15 @@ pub fn page(c: *ui.Context, s: *App, k: theme.Colors) void {
 /// use, so the page stays a list of names until one is opened.
 fn clientCard(c: *ui.Context, s: *App, k: theme.Colors, client: []const u8, denied: []const []const u8) void {
     const open = s.access.isOpen(client);
+    // A server that is off in Servers offers nothing to anyone, so it has no
+    // switch here: a rule about it could not change what that client may
+    // call. Whatever rule it already has is kept, and is there again when
+    // the server is switched back on.
+    var switched: usize = 0;
     var allowed: usize = 0;
     for (s.cfg.servers) |sc| {
+        if (!sc.enabled) continue;
+        switched += 1;
         if (!access.isDenied(denied, sc.id)) allowed += 1;
     }
 
@@ -81,7 +94,7 @@ fn clientCard(c: *ui.Context, s: *App, k: theme.Colors, client: []const u8, deni
         label.end();
         ui.spacer(c);
         if (!open) {
-            ui.text(c, c.print("{d} of {d} servers allowed", .{ allowed, s.cfg.servers.len }), .{ .size = 11, .color = k.tertiary });
+            ui.text(c, c.print("{d} of {d} servers allowed", .{ allowed, switched }), .{ .size = 11, .color = k.tertiary });
         }
         ui.icon(c, if (open) "chevron.down" else "chevron.right", .{ .size = 12, .color = k.tertiary });
         if (head.clicked()) {
@@ -95,10 +108,14 @@ fn clientCard(c: *ui.Context, s: *App, k: theme.Colors, client: []const u8, deni
 
     if (!open) return;
 
-    if (s.cfg.servers.len == 0) {
-        ui.text(c, "No servers are configured yet.", .{ .size = 12, .color = k.tertiary });
+    if (switched == 0) {
+        ui.text(c, if (s.cfg.servers.len == 0)
+            "No servers are configured yet."
+        else
+            "No server is switched on, so there is nothing to keep this client off.", .{ .size = 12, .color = k.tertiary });
     }
     for (s.cfg.servers) |sc| {
+        if (!sc.enabled) continue;
         const row = ui.div(c).row().wFull().gap(10).itemsCenter().py(2);
         defer row.end();
         const name = ui.div(c).grow().minW(0).clip();
@@ -106,6 +123,20 @@ fn clientCard(c: *ui.Context, s: *App, k: theme.Colors, client: []const u8, deni
         name.end();
         var ok = !access.isDenied(denied, sc.id);
         if (kit.toggle(c, &ok)) setClientAccess(s, client, sc.id, !ok);
+    }
+
+    // The gateway's own tools are servers in all but name, so each tier gets
+    // a switch of its own beside them. The row says where the tier comes from,
+    // since a server may be called anything at all.
+    for (builtin.tiers) |tier| {
+        const row = ui.div(c).row().wFull().gap(10).itemsCenter().py(2);
+        defer row.end();
+        const name = ui.div(c).grow().minW(0).clip();
+        ui.text(c, tier.label(), .{ .size = 12, .color = k.text });
+        name.end();
+        ui.text(c, "Built-in tools", .{ .size = 10, .color = k.tertiary });
+        var ok = !access.isDenied(denied, builtin.tierId(tier));
+        if (kit.toggle(c, &ok)) setClientAccess(s, client, builtin.tierId(tier), !ok);
     }
 }
 
@@ -201,8 +232,9 @@ fn matches(name: []const u8, typed: []const u8) bool {
     return false;
 }
 
-/// Takes a server away from a client, or gives it back, and tells the clients
-/// that hold a tool list to take it again.
+/// Takes a server or a tier of the gateway's own tools away from a client,
+/// or gives it back, and tells the clients that hold a tool list to take it
+/// again.
 fn setClientAccess(s: *App, client: []const u8, server_id: []const u8, deny: bool) void {
     const changed = s.gw.setClientDenied(s.cfgAlloc(), client, server_id, deny) catch {
         s.notify("The access rule could not be saved", true);
@@ -211,12 +243,20 @@ fn setClientAccess(s: *App, client: []const u8, server_id: []const u8, deny: boo
     if (!changed) return;
     s.save();
     mcp_endpoint.notifyToolsChanged(s.gw);
-    const server = if (s.cfg.server(server_id)) |sc| sc.name else server_id;
+    // The activity list says what was taken away by name: a server's, or a
+    // tier of the gateway's own tools, which no server id could ever spell.
+    var subject_buf: [64]u8 = undefined;
+    const subject: []const u8 = if (s.cfg.server(server_id)) |sc|
+        sc.name
+    else if (builtin.tierFromId(server_id)) |tier|
+        std.fmt.bufPrint(&subject_buf, "Built-in tools: {s}", .{tier.label()}) catch server_id
+    else
+        server_id;
     var buf: [256]u8 = undefined;
     const text = if (deny)
-        std.fmt.bufPrint(&buf, "{s} can no longer use {s}", .{ client, server })
+        std.fmt.bufPrint(&buf, "{s} can no longer use {s}", .{ client, subject })
     else
-        std.fmt.bufPrint(&buf, "{s} can use {s} again", .{ client, server });
+        std.fmt.bufPrint(&buf, "{s} can use {s} again", .{ client, subject });
     s.gw.note("", text catch "Access changed", false);
     s.redisplay();
 }

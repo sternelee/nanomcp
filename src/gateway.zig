@@ -327,6 +327,25 @@ pub const Gateway = struct {
         return update.changed;
     }
 
+    /// The tiers of the gateway's own tools a client may use. No client has
+    /// any until a rule names one.
+    pub fn allowedTiers(g: *Gateway, a: std.mem.Allocator, client: []const u8) ![]const []const u8 {
+        g.mu.lockUncancelable(g.io);
+        defer g.mu.unlock(g.io);
+        return access.allowedTiers(a, g.cfg.client_rules, client);
+    }
+
+    /// Allows or takes away one tier of the gateway's own tools for a client,
+    /// and reports whether the rules changed. The lock is what makes the edit
+    /// safe against a request handler reading them on its own thread.
+    pub fn setClientTierAllowed(g: *Gateway, a: std.mem.Allocator, client: []const u8, tier_id: []const u8, allow: bool) !bool {
+        g.mu.lockUncancelable(g.io);
+        defer g.mu.unlock(g.io);
+        const update = try access.setTierAllowed(a, g.cfg.client_rules, client, tier_id, allow);
+        g.cfg.client_rules = update.rules;
+        return update.changed;
+    }
+
     /// Which of the gateway's own tools are on, as the user set them.
     pub fn builtinTools(g: *Gateway) config.BuiltinTools {
         g.mu.lockUncancelable(g.io);

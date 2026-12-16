@@ -24,12 +24,13 @@
 - **Per-client access.** A switch per client and server, and one per tier of the
   built-in tools: keep one agent off a server (say, Codex off Computer use) and
   it is offered neither that server's tools nor its name, and its calls to them
-  are refused.
+  are refused. Built-in tool tiers start off for every client and are turned on
+  one client at a time.
 - **Built-in tools.** The gateway can serve tools of its own, so an agent can
   work on the machine it runs on: list directories, read and search files,
   write, edit and patch them, copy, move and delete them, and run commands or
-  shell scripts. Every tier is off until you turn it on, and client access can
-  keep a single client off one of them.
+  shell scripts. Every tier is off until you turn it on, and each client gets a
+  tier only once its own switch for it is turned on too.
 - **The market.** Search a registry, read a package, install it into the
   configuration in one step.
 - **Pasting a configuration.** The `mcpServers` block other MCP clients

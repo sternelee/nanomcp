@@ -335,12 +335,14 @@ fn initializeResult(a: std.mem.Allocator, g: *gateway_mod.Gateway, params: json.
 }
 
 /// The tools a client is offered: everything the gateway aggregates, less
-/// the tools of the servers that client may not use.
+/// the tools of the servers that client may not use, and the gateway's own
+/// tools of the tiers its rule names.
 fn toolsList(a: std.mem.Allocator, g: *gateway_mod.Gateway, client: []const u8) !json.Value {
     const denied = try g.deniedServers(a, client);
     const entries = try g.tools.list(a);
-    // The gateway's own tools come last, after everything it aggregates.
-    const own = builtin.enabled(a, g.builtinTools(), denied);
+    // The gateway's own tools come last, after everything it aggregates, and
+    // only the tiers this client was given are among them.
+    const own = builtin.enabled(a, g.builtinTools(), try g.allowedTiers(a, client));
     var list: json.J = .array(a);
     for (entries) |entry| {
         if (access.isDenied(denied, entry.server_id)) continue;
@@ -383,7 +385,7 @@ fn callTool(g: *gateway_mod.Gateway, a: std.mem.Allocator, id: rpc.Id, params: j
 
     // The gateway's own tools run here, on this machine; no upstream ever
     // sees them. A name that is not one of them is left to the path below.
-    if (builtin.answer(.{ .a = a, .io = g.io, .environ = g.environ }, g.builtinTools(), denied, name, args)) |result| {
+    if (builtin.answer(.{ .a = a, .io = g.io, .environ = g.environ }, g.builtinTools(), try g.allowedTiers(a, client), name, args)) |result| {
         return rpc.result(a, id, result);
     }
 

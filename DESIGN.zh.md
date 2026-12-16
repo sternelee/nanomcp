@@ -75,21 +75,24 @@ SSE/HTTP 的 `url`/`headers`（非密）/`oauth`，以及静态凭据的 `tokenH
 
 ### 客户端访问限制
 
-`clientRules`：`[{client, denied: [serverId…]}]`——"这个客户端不能用这些服务器"。
-没有规则就没有限制；同名规则的 `denied` 取并集；规则里没有任何服务器时这条规则被删掉。
-`denied` 里也可以放内置工具的档位 id（`builtin:read` / `builtin:write` / `builtin:shell` /
-`builtin:unsafe_shell`）：读配置时含冒号的服务器 id 会被 `validId` 丢弃，所以两类拒绝不会混淆。
+`clientRules`：`[{client, denied: [serverId…], tiers: [tierId…]}]`。
+`denied` 是拒绝名单——"这个客户端不能用这些服务器"：没有规则就没有限制；同名规则的 `denied` 取并集。
+`tiers` 是允许名单——"这个客户端可以用网关自己哪几档工具"（`builtin:read` / `builtin:write` /
+`builtin:shell` / `builtin:unsafe_shell`）：**默认空**，没有规则、或规则里没写这一档，它就一档也拿不到。
+两条名单互不影响：规则里既没有 `denied` 也没有 `tiers` 时这条规则被删掉。
+读配置时含冒号的服务器 id 会被 `validId` 丢弃，所以两类 id 不会混淆。
 
 - 客户端 = `initialize` 里 `clientInfo.name`，即 Routes 页显示的名字。
 - 匹配：去首尾空白后 ASCII 不区分大小写**全名相等**（`"Codex"` = `"codex"`，
   但 `"Claude Code"` ≠ `"claude-code"`）。
-- 没给名字的客户端、网关没发过会话号的调用者，不受任何规则限制。
+- 没给名字的客户端、网关没发过会话号的调用者，对服务器不受任何规则限制；内置工具则一档也拿不到
+  （允许名单只认规则里点名的客户端）。
 - 生效点（`mcp_endpoint.zig`，按会话号取客户端名）：
   - `tools/list`：不列出被禁服务器的 tool。
   - `tools/call`：调用被禁服务器的 tool → 工具结果错误
     `"<name> is not available to this client"`，不到达上游。
   - `gateway__list_servers`：不描述被禁服务器，tools 计数相应减少。
-  - 内置工具：`tools/list` 不列出被禁档位的工具；`tools/call` 调被禁档位的工具 → 同一句
+  - 内置工具：`tools/list` 只列出该客户端 `tiers` 允许的档位；`tools/call` 调它没被允许的档位 → 同一句
     `"<name> is not available to this client"`，不调用处理函数。
 - 改动规则后通知已打开的 SSE 流重新 `tools/list`（`notifyToolsChanged`）。
 - 这是"让某个 agent 别用某个服务"的开关，不是安全边界：客户端可以报别的名字。
@@ -106,9 +109,9 @@ SSE/HTTP 的 `url`/`headers`（非密）/`oauth`，以及静态凭据的 `tokenH
   - `shell`：`run_command`（不经过 shell；默认只允许 `safeExecutables` 名单里的程序，
     打开 `unsafeShell` 后才允许名单外的）
   - `unsafeShell`：`run_shell`（脚本交给 shell 解释，等同于该账户能做的任何事）
-- 生效点（`builtin.zig`）：`tools/list` 在聚合结果之后追加已开启档位的工具；
-  `tools/call` 命中内置工具名时先查档位——未开启返回工具错误
-  `"<name> is not enabled in Built-in tools"`；被该客户端的规则拒掉的档位返回
+- 生效点（`builtin.zig`）：`tools/list` 在聚合结果之后追加全局已开启、且该客户端 `tiers` 允许的档位的工具；
+  `tools/call` 命中内置工具名时先查档位——全局未开启返回工具错误
+  `"<name> is not enabled in Built-in tools"`；全局开着但该客户端的规则没允许这一档，返回
   `"<name> is not available to this client"`（与服务器的措辞一致），这一档的工具也不进它的
   `tools/list`；参数按工具 schema 校验，不合则
   `"Invalid tool arguments."`；通过后才调用处理函数。
@@ -116,16 +119,17 @@ SSE/HTTP 的 `url`/`headers`（非密）/`oauth`，以及静态凭据的 `tokenH
   上游服务器若把 alias 起成 `gateway`，同名工具会被内置工具遮蔽。
 - 目录不受限：没有 allowed roots，也没有"私有路径"过滤；路径解析统一走 `resolvePath`
   （展开 `~`、相对路径补成绝对、已存在的路径解析符号链接）。
-- 与 Client access 联动：全局开关决定"给不给"，按客户端的规则决定"给谁"——被某客户端
-  拒掉的档位，对该客户端既不出现在 `tools/list` 里，调用也被拒；其他客户端不受影响。
+- 与 Client access 联动：两个开关都要开——Built-in tools 页的全局开关决定"给不给"，Client access
+  页该客户端的档位开关决定"给谁"（允许名单，默认全关）。某档位全局关着，或没写进该客户端的规则，
+  对它既不出现在 `tools/list` 里，调用也被拒；其他客户端按各自的名单来。
 - 处理函数内部不做任何权限判断，权限只在这一层查一次；启动程序的调用持同一把锁，
   避免"名单外程序"开关被另一个线程读到一半。
-- `run_command` 的"名单外程序"开关是 `unsafeShell` 档的：某客户端被规则拒掉
-  `builtin:unsafe_shell` 后，即使 `shell` 档开着，它也只能启动 `safeExecutables` 里的程序
-  （`builtin.zig` 里 `allow_unsafe` 同时看全局开关和该客户端的规则）。
+- `run_command` 的"名单外程序"开关是 `unsafeShell` 档的：某客户端的规则没允许
+  `builtin:unsafe_shell` 时，即使 `shell` 档开着且给了它，它也只能启动 `safeExecutables` 里的程序
+  （`builtin.zig` 里 `allow_unsafe` 同时看全局开关和该客户端的允许名单）。
 - `tools/list` 不列出被**已开启**的内置工具遮蔽的上游同名工具：调用时内置工具先判定，
   上游那份永远到不了，列出来只会让客户端看到一个它够不着的名字。内置工具没开启或该客户端
-  被拒时，上游那份照常列出。
+  没被允许那一档时，上游那份照常列出。
 - 写入类动作的"不毁掉已有数据"约定：
   - `transfer_file` 的 `copy` / `move` 拒绝源与目标是同一条路径（两边都已解析，符号链接也算）。
   - `move` 先 `rename`（一步替换），只有文件系统替换不了（目标是非空目录，或类型不匹配）
@@ -481,10 +485,11 @@ stderr 日志：最多 50 行，单行超过 512 字节截断并加 `"..."`；�
   "No server is switched on, so there is nothing to keep this client off."（与
   "No servers are configured yet." 区分开）；内置工具四个档位的开关不受影响。
 - 服务器行之后是内置工具的四个档位，各一行开关（档位名 + 右侧 `Built-in tools` 标注）：
-  关掉即把该档位从该客户端拿走，写入的规则 id 是 `builtin:<tier>`。活动文案与服务器同形，
-  主体写成 `Built-in tools: <档位>`（"<client> can no longer use Built-in tools: Read"）。
-  说明卡补一句：内置工具同样列在这里，某档位在这里关掉后，即使在 Built-in tools 里开着，
-  也不提供给该客户端。
+  开关默认全关（该客户端的规则里没写这一档）；打开即把该档位 id（`builtin:<tier>`）加进它的允许名单，
+  关掉即从名单里去掉，名单空了且没有 `denied` 时整条规则被删掉。活动文案与服务器同形，
+  主体写成 `Built-in tools: <档位>`：打开是 "<client> can now use Built-in tools: Read"，
+  关掉是 "<client> can no longer use Built-in tools: Read"。
+  说明卡补一句：某档位只在该客户端这里打开、且 Built-in tools 里也开着时，才提供给该客户端。
 - 最后一张卡是命名 combobox：`Client name` 输入框（占位 `codex`）+ 右侧 28×28 箭头按钮，
   打开后列出连接过的客户端（按名字去重），随输入内容不区分大小写做子串过滤；点一行即
   把名字填进输入框、收起列表并展开该客户端的卡片。按钮文案随名字是否已列出变化：未列出
@@ -498,8 +503,8 @@ stderr 日志：最多 50 行，单行超过 512 字节截断并加 `"..."`；�
 排在 Tools 与 Client access 之间（⌘5）；页头 `Built-in tools`，副标题
 "The tools this gateway serves itself, so an agent can work on this machine."。
 
-- 说明卡：开关打开后，这些工具对**所有**连接的客户端开放（Client access 仍可单独把某个
-  客户端挡在某一档之外），且不限制能访问的文件或目录；关掉即收回，客户端再调用会被拒绝。
+- 说明卡：开关打开后，这一档的工具才可能被提供；具体给谁由 Client access 决定（每个客户端的
+  档位开关默认全关，要单独打开），且不限制能访问的文件或目录；关掉即收回，客户端再调用会被拒绝。
 - 四张卡各对应一个档位（Read / Write / Run commands / Run shell scripts）：徽章、标题、
   一句说明、右侧开关；卡内列出该档位的工具名（`gateway__<name>`）与描述——开关关着时也列，
   让用户在看到清单的前提下做决定。

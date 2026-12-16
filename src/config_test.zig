@@ -199,19 +199,29 @@ test "a client's restrictions survive being saved and loaded" {
     const dir = try std.fs.path.join(a, &.{ ".zig-cache", "tmp", &tmp.sub_path });
 
     const rules = [_]access.Rule{
-        .{ .client = "codex", .denied = &.{"s1"} },
+        .{ .client = "codex", .denied = &.{"s1"}, .tiers = &.{"builtin:read"} },
         .{ .client = "Claude Code", .denied = &.{ "s2", "s3" } },
+        .{ .client = "cline", .tiers = &.{ "builtin:read", "builtin:shell" } },
     };
     const cfg: config.Config = .{ .port = 7331, .client_rules = &rules };
     try config.save(io, a, cfg, dir);
 
     const loaded = try config.load(a, io, dir);
-    try std.testing.expectEqual(@as(usize, 2), loaded.client_rules.len);
+    try std.testing.expectEqual(@as(usize, 3), loaded.client_rules.len);
     try std.testing.expectEqualStrings("codex", loaded.client_rules[0].client);
     try std.testing.expectEqual(@as(usize, 1), loaded.client_rules[0].denied.len);
     try std.testing.expectEqualStrings("s1", loaded.client_rules[0].denied[0]);
+    try std.testing.expectEqual(@as(usize, 1), loaded.client_rules[0].tiers.len);
+    try std.testing.expectEqualStrings("builtin:read", loaded.client_rules[0].tiers[0]);
     try std.testing.expectEqualStrings("Claude Code", loaded.client_rules[1].client);
     try std.testing.expectEqual(@as(usize, 2), loaded.client_rules[1].denied.len);
+    // A rule that names no tier allows none of the gateway's own tools.
+    try std.testing.expectEqual(@as(usize, 0), loaded.client_rules[1].tiers.len);
+    try std.testing.expectEqualStrings("cline", loaded.client_rules[2].client);
+    try std.testing.expectEqual(@as(usize, 0), loaded.client_rules[2].denied.len);
+    try std.testing.expectEqual(@as(usize, 2), loaded.client_rules[2].tiers.len);
+    try std.testing.expect(access.tierAllowed(loaded.client_rules, "cline", "builtin:shell"));
+    try std.testing.expect(!access.tierAllowed(loaded.client_rules, "cline", "builtin:write"));
     // The name is matched as it was written, whatever its case. It is the
     // whole name: a client that calls itself "claude-code" is not the one a
     // rule names "Claude Code".
@@ -219,6 +229,8 @@ test "a client's restrictions survive being saved and loaded" {
     try std.testing.expect(access.denied(loaded.client_rules, "claude code", "s3"));
     try std.testing.expect(!access.denied(loaded.client_rules, "claude code", "s1"));
     try std.testing.expect(!access.denied(loaded.client_rules, "claude-code", "s3"));
+    try std.testing.expect(access.tierAllowed(loaded.client_rules, "CODEX", "builtin:read"));
+    try std.testing.expect(!access.tierAllowed(loaded.client_rules, "claude-code", "builtin:read"));
 }
 
 test "a configuration with no restrictions writes none, and reads none" {

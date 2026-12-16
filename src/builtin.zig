@@ -92,13 +92,14 @@ pub fn tierOn(tools: config.BuiltinTools, tier: api.Tier) bool {
     };
 }
 
-/// The tools a client is offered: the ones whose tier the user turned on,
-/// less the tiers that client is kept away from.
-pub fn enabled(a: std.mem.Allocator, tools: config.BuiltinTools, denied: []const []const u8) []const api.Tool {
+/// The tools a client is offered: the ones whose tier the user turned on
+/// and that this client is allowed to use. No client is allowed a tier until
+/// its rule names it, so the list is empty until one does.
+pub fn enabled(a: std.mem.Allocator, tools: config.BuiltinTools, allowed: []const []const u8) []const api.Tool {
     var out: std.ArrayList(api.Tool) = .empty;
     for (all) |tool| {
         if (!tierOn(tools, tool.tier)) continue;
-        if (access.isDenied(denied, tierId(tool.tier))) continue;
+        if (!access.names(allowed, tierId(tool.tier))) continue;
         out.append(a, tool) catch {};
     }
     return out.items;
@@ -134,7 +135,7 @@ pub fn describe(a: std.mem.Allocator, tool: api.Tool) ?json.Value {
 pub fn answer(
     ctx: api.Context,
     tools: config.BuiltinTools,
-    denied: []const []const u8,
+    allowed: []const []const u8,
     name: []const u8,
     args: ?json.Value,
 ) ?json.Value {
@@ -142,10 +143,10 @@ pub fn answer(
     if (!tierOn(tools, tool.tier)) {
         return api.toResult(ctx.a, api.fail(ctx, "{s} is not enabled in Built-in tools", .{name}));
     }
-    // A client a rule keeps off this tier is refused in the same words a
-    // client kept off a server is, so one kind of refusal reads like the
-    // other to the model that called.
-    if (access.isDenied(denied, tierId(tool.tier))) {
+    // A tier is off for a client until its rule names it, so a client that
+    // never turned it on is refused in the same words a client kept off a
+    // server is.
+    if (!access.names(allowed, tierId(tool.tier))) {
         return api.toResult(ctx.a, api.fail(ctx, "{s} is not available to this client", .{name}));
     }
     const schema = json.parse(ctx.a, tool.schema) catch {
@@ -165,10 +166,10 @@ pub fn answer(
     if (tool.tier == .shell or tool.tier == .unsafe_shell) {
         exec_mu.lockUncancelable(ctx.io);
         defer exec_mu.unlock(ctx.io);
-        // That switch is the unsafe tier's, so a client a rule keeps off that
-        // tier starts only the programs on the safe list, as everyone does
-        // while the tier is off.
-        exec_tools.allow_unsafe = tools.unsafe_shell and !access.isDenied(denied, tierId(.unsafe_shell));
+        // That switch is the unsafe tier's, so a client whose rule does not
+        // name that tier starts only the programs on the safe list, as
+        // everyone does while the tier is off.
+        exec_tools.allow_unsafe = tools.unsafe_shell and access.names(allowed, tierId(.unsafe_shell));
         defer exec_tools.allow_unsafe = false;
         return api.toResult(ctx.a, tool.call(ctx, arguments));
     }
@@ -207,14 +208,17 @@ test "a tool is offered only while its tier is on" {
     defer arena_state.deinit();
     const a = arena_state.allocator();
 
-    const none: []const []const u8 = &.{};
+    const every: []const []const u8 = &.{ "builtin:read", "builtin:write", "builtin:shell", "builtin:unsafe_shell" };
     const nothing: config.BuiltinTools = .{};
-    try std.testing.expectEqual(@as(usize, 0), enabled(a, nothing, none).len);
+    try std.testing.expectEqual(@as(usize, 0), enabled(a, nothing, every).len);
 
     const reading: config.BuiltinTools = .{ .read = true };
-    const offered = enabled(a, reading, none);
+    const offered = enabled(a, reading, every);
     try std.testing.expect(offered.len > 0);
     for (offered) |tool| try std.testing.expectEqual(api.Tier.read, tool.tier);
+    // A client no rule names is offered none of them, even while the tier is
+    // on for the gateway.
+    try std.testing.expectEqual(@as(usize, 0), enabled(a, reading, &.{}).len);
     // The tools of the tiers that are off stay out of the list.
     for (all) |tool| {
         if (tool.tier == .read) continue;
@@ -228,7 +232,7 @@ test "a call to a tool whose tier is off is refused, and one that fits its schem
     defer arena_state.deinit();
     const a = arena_state.allocator();
     const ctx: api.Context = .{ .a = a, .io = std.testing.io };
-    const none: []const []const u8 = &.{};
+    const read_tier: []const []const u8 = &.{"builtin:read"};
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -241,22 +245,31 @@ test "a call to a tool whose tier is off is refused, and one that fits its schem
     args.put("path", .str(a, file));
 
     // Nothing is on, so the call never reaches the handler.
-    const refused = answer(ctx, .{}, none, "gateway__read_file", args.v).?;
+    const refused = answer(ctx, .{}, read_tier, "gateway__read_file", args.v).?;
     try std.testing.expect(json.getBool(refused, "isError").?);
     const refused_text = json.getString(json.getArray(refused, "content").?.items[0], "text").?;
     try std.testing.expect(std.mem.indexOf(u8, refused_text, "not enabled") != null);
 
     // With the tier on, the same call reads the file.
-    const read = answer(ctx, .{ .read = true }, none, "gateway__read_file", args.v).?;
+    const read = answer(ctx, .{ .read = true }, read_tier, "gateway__read_file", args.v).?;
     try std.testing.expect(!json.getBool(read, "isError").?);
     const text = json.getString(json.getArray(read, "content").?.items[0], "text").?;
     try std.testing.expect(std.mem.indexOf(u8, text, "hello") != null);
+
+    // With the tier on but no rule naming it, the call is refused before the
+    // handler: a client gets none of them until it is given one.
+    const unnamed = answer(ctx, .{ .read = true }, &.{}, "gateway__read_file", args.v).?;
+    try std.testing.expect(json.getBool(unnamed, "isError").?);
+    try std.testing.expectEqualStrings(
+        "gateway__read_file is not available to this client",
+        json.getString(json.getArray(unnamed, "content").?.items[0], "text").?,
+    );
 
     // Arguments the schema does not allow are refused before the handler.
     var wrong: json.J = .object(a);
     wrong.put("path", .str(a, file));
     wrong.put("nonsense", .int(a, 1));
-    const invalid = answer(ctx, .{ .read = true }, none, "gateway__read_file", wrong.v).?;
+    const invalid = answer(ctx, .{ .read = true }, read_tier, "gateway__read_file", wrong.v).?;
     try std.testing.expect(json.getBool(invalid, "isError").?);
     try std.testing.expectEqualStrings(
         "Invalid tool arguments.",
@@ -264,7 +277,7 @@ test "a call to a tool whose tier is off is refused, and one that fits its schem
     );
 
     // A name that is not a built-in tool at all is left to the upstream path.
-    try std.testing.expect(answer(ctx, .{ .read = true }, none, "filesystem__read_file", args.v) == null);
+    try std.testing.expect(answer(ctx, .{ .read = true }, read_tier, "filesystem__read_file", args.v) == null);
 }
 
 test "a client kept off a tier is offered none of its tools, and its calls are refused" {
@@ -290,19 +303,19 @@ test "a client kept off a tier is offered none of its tools, and its calls are r
     try std.testing.expect(tierFromId("builtin:nothing") == null);
 
     const reading: config.BuiltinTools = .{ .read = true };
-    const none: []const []const u8 = &.{};
-    try std.testing.expect(enabled(a, reading, none).len > 0);
+    const allowed = [_][]const u8{"builtin:read"};
 
-    // A rule that names the tier takes its tools out of that client's list...
-    const denied = [_][]const u8{"builtin:read"};
-    try std.testing.expectEqual(@as(usize, 0), enabled(a, reading, &denied).len);
-    // ...and refuses a call to one, though the tier is on for everyone else.
-    const refused = answer(ctx, reading, &denied, "gateway__read_file", args.v).?;
+    // A rule that names the tier offers its tools to that client...
+    try std.testing.expect(enabled(a, reading, &allowed).len > 0);
+    // ...while one that does not names it at all is offered none, and its
+    // call is refused though the tier is on for the gateway.
+    try std.testing.expectEqual(@as(usize, 0), enabled(a, reading, &.{}).len);
+    const refused = answer(ctx, reading, &.{}, "gateway__read_file", args.v).?;
     try std.testing.expect(json.getBool(refused, "isError").?);
     try std.testing.expectEqualStrings(
         "gateway__read_file is not available to this client",
         json.getString(json.getArray(refused, "content").?.items[0], "text").?,
     );
-    const allowed = answer(ctx, reading, none, "gateway__read_file", args.v).?;
-    try std.testing.expect(!json.getBool(allowed, "isError").?);
+    const allowed_answer = answer(ctx, reading, &allowed, "gateway__read_file", args.v).?;
+    try std.testing.expect(!json.getBool(allowed_answer, "isError").?);
 }

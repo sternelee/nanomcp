@@ -377,6 +377,10 @@ pub const Config = struct {
                 try jw.write(rule.client);
                 try jw.objectField("denied");
                 try jw.write(rule.denied);
+                if (rule.tiers.len > 0) {
+                    try jw.objectField("tiers");
+                    try jw.write(rule.tiers);
+                }
                 try jw.endObject();
             }
             try jw.endArray();

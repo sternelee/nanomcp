@@ -23,7 +23,7 @@ pub fn page(c: *ui.Context, s: *App, k: theme.Colors) void {
     {
         const card = kit.card(c, k);
         defer card.end();
-        ui.text(c, "A switch that is on offers its tools to every client that connects, and nothing limits which files or folders they may touch. Client access can still keep a single client off a tier. Turn one off to take the tools away again; a client that still calls one is refused.", .{
+        ui.text(c, "A switch that is on makes its tools available, and nothing limits which files or folders they may touch. Client access decides who gets them: each tier starts off for every client there and is turned on one client at a time. Turn one off to take the tools away again; a client that still calls one is refused.", .{
             .size = 11,
             .color = k.secondary,
             .wrap = true,

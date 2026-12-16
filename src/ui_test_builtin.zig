@@ -101,7 +101,7 @@ test "a tier that is on offers exactly its own tools" {
     try clickSwitchBeside(&t, "Run commands");
     try clickSwitchBeside(&t, "Run shell scripts");
 
-    const offered = builtin.enabled(a, f.app.gw.builtinTools(), &.{});
+    const offered = builtin.enabled(a, f.app.gw.builtinTools(), &.{ "builtin:shell", "builtin:unsafe_shell" });
     try std.testing.expect(offered.len > 0);
     var saw_command = false;
     var saw_shell = false;

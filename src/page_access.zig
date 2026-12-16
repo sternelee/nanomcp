@@ -37,7 +37,7 @@ pub fn page(c: *ui.Context, s: *App, k: theme.Colors) void {
             .color = k.secondary,
             .wrap = true,
         });
-        ui.text(c, "The gateway's own tools are listed here too, one switch for each tier. A tier that is off here is kept from that client even while it is on in Built-in tools.", .{
+        ui.text(c, "The gateway's own tools are listed here too, one switch for each tier. A tier is offered to that client only while its switch is on here, and only while it is on in Built-in tools.", .{
             .size = 11,
             .color = k.secondary,
             .wrap = true,
@@ -135,7 +135,9 @@ fn clientCard(c: *ui.Context, s: *App, k: theme.Colors, client: []const u8, deni
         ui.text(c, tier.label(), .{ .size = 12, .color = k.text });
         name.end();
         ui.text(c, "Built-in tools", .{ .size = 10, .color = k.tertiary });
-        var ok = !access.isDenied(denied, builtin.tierId(tier));
+        // A tier starts off for every client, so the switch reads whether the
+        // client's rules name it: no rule means none of the gateway's tools.
+        var ok = access.tierAllowed(s.cfg.client_rules, client, builtin.tierId(tier));
         if (kit.toggle(c, &ok)) setClientAccess(s, client, builtin.tierId(tier), !ok);
     }
 }
@@ -232,14 +234,23 @@ fn matches(name: []const u8, typed: []const u8) bool {
     return false;
 }
 
-/// Takes a server or a tier of the gateway's own tools away from a client,
-/// or gives it back, and tells the clients that hold a tool list to take it
-/// again.
+/// Turns a switch on a client's card off or on, and tells the clients that
+/// hold a tool list to take it again. A server's switch turned off denies the
+/// server; a tier's switch turned off takes that tier away, since a tier is
+/// offered only to the clients whose rules name it.
 fn setClientAccess(s: *App, client: []const u8, server_id: []const u8, deny: bool) void {
-    const changed = s.gw.setClientDenied(s.cfgAlloc(), client, server_id, deny) catch {
-        s.notify("The access rule could not be saved", true);
-        return;
-    };
+    var changed = false;
+    if (builtin.tierFromId(server_id) != null) {
+        changed = s.gw.setClientTierAllowed(s.cfgAlloc(), client, server_id, !deny) catch {
+            s.notify("The access rule could not be saved", true);
+            return;
+        };
+    } else {
+        changed = s.gw.setClientDenied(s.cfgAlloc(), client, server_id, deny) catch {
+            s.notify("The access rule could not be saved", true);
+            return;
+        };
+    }
     if (!changed) return;
     s.save();
     mcp_endpoint.notifyToolsChanged(s.gw);
@@ -255,6 +266,10 @@ fn setClientAccess(s: *App, client: []const u8, server_id: []const u8, deny: boo
     var buf: [256]u8 = undefined;
     const text = if (deny)
         std.fmt.bufPrint(&buf, "{s} can no longer use {s}", .{ client, subject })
+    else if (builtin.tierFromId(server_id) != null)
+        // A tier is off until this switch is turned on, so it is not being
+        // given back: the client is being given it for the first time.
+        std.fmt.bufPrint(&buf, "{s} can now use {s}", .{ client, subject })
     else
         std.fmt.bufPrint(&buf, "{s} can use {s} again", .{ client, subject });
     s.gw.note("", text catch "Access changed", false);

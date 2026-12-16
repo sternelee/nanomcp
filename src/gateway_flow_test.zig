@@ -265,7 +265,7 @@ test "the log buffer keeps the most recent lines a command wrote" {
     try std.testing.expectEqualStrings("three\nfour\nfive", try logs.text(a));
 }
 
-test "the gateway's own tools are offered only while their tier is on" {
+test "the gateway's own tools are offered only while their tier is on and the client is allowed it" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -283,9 +283,19 @@ test "the gateway's own tools are offered only while their tier is on" {
     try std.testing.expect(json.getBool(refused.result, "isError").?);
     try std.testing.expectEqualStrings("gateway__read_file is not enabled in Built-in tools", resultText(refused.result));
 
-    // With the read tier on, the tool is offered, and its call reaches the
-    // gateway's own dispatch rather than an upstream.
+    // With the read tier on, the tool is still kept from every client until
+    // its rule names that tier...
     f.cfg.builtin_tools.read = true;
+    try std.testing.expect(!hasTool(try listedToolsFor(f, a, session), "gateway__read_file"));
+    const not_allowed = try callToolFor(f, a, session, "gateway__read_file");
+    try std.testing.expect(not_allowed.err == null);
+    try std.testing.expect(json.getBool(not_allowed.result, "isError").?);
+    try std.testing.expectEqualStrings("gateway__read_file is not available to this client", resultText(not_allowed.result));
+
+    // ...and once it does, the tool is offered and its call reaches the
+    // gateway's own dispatch rather than an upstream.
+    const rules = [_]access.Rule{.{ .client = "codex", .tiers = &.{"builtin:read"} }};
+    f.cfg.client_rules = &rules;
     try std.testing.expect(hasTool(try listedToolsFor(f, a, session), "gateway__read_file"));
     try std.testing.expect(!hasTool(try listedToolsFor(f, a, session), "gateway__write_file"));
     const no_path = try callToolFor(f, a, session, "gateway__read_file");
@@ -387,7 +397,7 @@ test "a client that may not use a server is offered neither its tools nor its na
     try std.testing.expect(hasTool(json.getArray(answer.response.result, "tools").?.items, "computer_use__echo"));
 }
 
-test "a client kept off a tier is offered none of its tools, while another client keeps them" {
+test "a tier is offered only to the clients its rule names" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -395,24 +405,26 @@ test "a client kept off a tier is offered none of its tools, while another clien
     const f = try Fixture.start(a, std.testing.io);
     defer f.stop();
 
-    // The read tier is on for everybody, and two agents have sessions.
+    // The read tier is on, and two agents have sessions.
     f.cfg.builtin_tools.read = true;
     const codex = try introduce(f, a, "codex");
     const cline = try introduce(f, a, "cline");
-    try std.testing.expect(hasTool(try listedToolsFor(f, a, codex), "gateway__read_file"));
 
-    const rules = [_]access.Rule{.{ .client = "codex", .denied = &.{"builtin:read"} }};
-    f.cfg.client_rules = &rules;
-
-    // The restricted client is offered none of that tier's tools...
+    // With no rule naming a tier, no client is offered any of the gateway's
+    // own tools, whether or not a tier is on...
     try std.testing.expect(!hasTool(try listedToolsFor(f, a, codex), "gateway__read_file"));
     // ...and a name it remembered is refused in the words a server's is.
-    const refused = try callToolFor(f, a, codex, "gateway__read_file");
-    try std.testing.expect(refused.err == null);
-    try std.testing.expect(json.getBool(refused.result, "isError").?);
-    try std.testing.expectEqualStrings("gateway__read_file is not available to this client", resultText(refused.result));
+    const unnamed = try callToolFor(f, a, codex, "gateway__read_file");
+    try std.testing.expect(unnamed.err == null);
+    try std.testing.expect(json.getBool(unnamed.result, "isError").?);
+    try std.testing.expectEqualStrings("gateway__read_file is not available to this client", resultText(unnamed.result));
 
-    // Another agent, and a caller that never gave a name, keep the tier.
-    try std.testing.expect(hasTool(try listedToolsFor(f, a, cline), "gateway__read_file"));
-    try std.testing.expect(hasTool(try listedTools(f, a), "gateway__read_file"));
+    const rules = [_]access.Rule{.{ .client = "codex", .tiers = &.{"builtin:read"} }};
+    f.cfg.client_rules = &rules;
+
+    // The named client is offered the tier's tools...
+    try std.testing.expect(hasTool(try listedToolsFor(f, a, codex), "gateway__read_file"));
+    // ...while another client, and a caller that never gave a name, get none.
+    try std.testing.expect(!hasTool(try listedToolsFor(f, a, cline), "gateway__read_file"));
+    try std.testing.expect(!hasTool(try listedTools(f, a), "gateway__read_file"));
 }
